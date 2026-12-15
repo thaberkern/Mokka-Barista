@@ -1,0 +1,13 @@
+FROM rust:1-bookworm AS builder
+ARG CRATE
+WORKDIR /app
+COPY Cargo.toml ./
+COPY crates ./crates
+RUN cargo build --release -p "${CRATE}" && cp "target/release/${CRATE}" /usr/local/bin/service
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/service /usr/local/bin/service
+ENTRYPOINT ["/usr/local/bin/service"]

@@ -1,0 +1,244 @@
+# Changelog
+
+Alle nennenswerten Änderungen an Mokka Barista werden pro Komponente dokumentiert.
+Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit Semantic Versioning je Crate.
+
+## [Unreleased]
+### Added
+- **Tests & Ops**: Erweiterte WebDAV-/OCS-Kompatibilitätstests in `crates/boiler/tests/webdav_tus.rs` sowie End-to-End-Smoke-Test-Skript `scripts/smoke_compose.sh` für den `docker compose`-Stack.
+### Changed
+- **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
+
+## [mokkabarista-ristretto] - 0.2.1 (2026-12-14)
+### Added
+- `.pdf` in `is_supported_image_path` für `imagor`-Thumbnailing freigeschaltet.
+
+## [mokkabarista-crema] - 0.9.1 (2026-12-14)
+### Added
+- PDF-Thumbnails in der Dateiliste und Details-Seitenleiste inkl. `onerror`-Fallback auf das Datei-Icon.
+- Direktes Anlegen von **Textdateien (.txt)** und **Markdown-Dateien (.md)** im `+ Neu`-Menü (inkl. automatischer Dateiendung).
+### Fixed
+- Breadcrumb bei Spaces zeigt jetzt den **Space-Namen** statt der internen Space-ID.
+- `/spaces`-Verzeichnis wird in der Personal-Dateiliste (`/` und `PROPFIND /dav/`) ausgeblendet; Spaces erscheinen ausschließlich in der linken Seitenleiste.
+
+## [mokkabarista-crema] - 0.9.0 (2026-12-14)
+### Added
+- Eingebauter Text-Editor (`GET /text-edit/{node_id}`, `POST /actions/save-text`) für `.txt`- und Code-/Konfigurationsdateien.
+- Eingebauter Markdown-Editor für `.md`/`.markdown` mit Icon-Umschaltung zwischen **Text (Syntax-Highlighting)** (`CODE_ICON_SVG`) und **WYSIWYG-Editor** (`WYSIWYG_ICON_SVG`).
+- Anlegen von Spaces in das `+ Neu`-Menü als Submenü **Spaces** verschoben.
+### Fixed
+- Dark-Mode-Kontrast für Datei-/Ordner-Links (`--oc-link`), Ordner- und Datei-Icons (`--oc-folder-*`, `--oc-file-*`) sowie Primär-Buttons (`--oc-accent`) korrigiert.
+- Profil-Menü (`.dropdown-menu.profile-menu`) rechtsbündig zum Avatar (`right: 0; left: auto`) ausgerichtet, damit es immer im Browser-Sichtfeld öffnet.
+
+## [mokkabarista-crema] - 0.12.0 (2026-12-15)
+### Added
+- **Mehrfachauswahl per Checkboxen** (`#select-all`, `.row-chk` in Listen- & Rasteransicht) mit **Bulk-Aktionsleiste** (`POST /actions/bulk`) für **Löschen**, **Verschieben**, **Kopieren** und **Zu Favoriten hinzufügen**.
+- **Ordner- & Space-Auswahl-Dropdown** beim einzelnen und Bulk-Verschieben/Kopieren (`Personal /`, alle `Spaces` mit Namen sowie Unterordner des aktuellen Verzeichnisses).
+
+## [mokkabarista-boiler] - 0.5.4 (2026-12-15)
+### Added
+- `favorites`-Tabelle in SQLite sowie `GET /api/favorites`, `POST /api/favorites/{node_id}` und `DELETE /api/favorites/{node_id}`.
+- `GET /api/shares` zur Auflistung aller vom Benutzer (bzw. Admin) mit anderen geteilten Inhalte.
+
+## [mokkabarista-crema] - 0.11.0 (2026-12-15)
+### Added
+- **Favoriten** (`/favorites`, Stern-Icon unter Persönlich in der Sidebar) inkl. Hinzufügen/Entfernen im Kontext-Menü (`POST /actions/favorite`).
+- **Freigaben**-Übersicht (`/shared`, unterhalb von Favoriten in der Sidebar) für alle mit anderen geteilten Inhalte.
+- **Umbenennen** (`POST /actions/rename` + `#rename-modal`) im Drei-Punkte-Kontextmenü.
+
+## [mokkabarista-crema] - 0.10.1 (2026-12-15)
+### Added
+- Umschaltung zwischen **Listenansicht** und **Rasteransicht** (mit großen Datei-Thumbnails) im Dateibrowser (`setViewMode('list' | 'grid')`, gespeichert in `localStorage`).
+- **Drei-Punkte-Kontextmenü (`⋮`)** in der `Actions`-Spalte (bündelt Verschieben, Kopieren, Editor/Collabora, Download und Löschen); **Infos** und **Teilen** bleiben direkt sichtbar.
+### Changed
+- AdminLTE v4 / Bootstrap 5.3 zurückgebaut auf das schlanke OpenCloud-inspirierte Custom-Layout (inkl. `crates/crema/assets/` entfernt).
+
+## [mokkabarista-crema] - 0.10.0 (2026-12-15)
+### Changed
+- Komplette Web-UI auf **AdminLTE v4 + Bootstrap 5.3** (MIT, offline gebündelt unter `crates/crema/assets/`) mit Mokka-Teal-Akzent (`#143642`) und Light/Dark/Auto-Unterstützung (`data-bs-theme`) umgestellt.
+- Alle Seiten (Login, Dateibrowser, Spaces, Admin-Dashboard mit Small-Boxes, Freigaben, Suche, Profil, Einstellungen, Text-/Markdown-Editor, Vorschau, Collabora) auf das einheitliche AdminLTE-Layout migriert.
+
+## [mokkabarista-cupping] - 0.2.1 (2026-12-14)
+### Added
+- Teilstring-/Prefix-Suche auf Dateinamen und Pfaden (`RegexQuery` in `index.rs`), sodass auch Teilbegriffe (z. B. `espr` für `espresso.md`) gefunden werden.
+- Automatische Re-Indexierung bestehender Dateien beim Start von `mokkabarista-boiler`.
+
+## [mokkabarista-core] - 0.4.2 (2026-12-14)
+### Changed
+- `SpaceInfo` um `root_path`, `color`, `owner_id` und `created_at` erweitert.
+
+## [mokkabarista-boiler] - 0.5.3 (2026-12-14)
+### Added
+- `spaces`-Tabelle in SQLite sowie `GET /api/spaces` und `POST /api/spaces` (inkl. Freigabe über `root_id` und Auflistung in `/graph/v1.0/me/drives`).
+
+## [mokkabarista-crema] - 0.8.0 (2026-12-14)
+### Added
+- Spaces in der linken Seitenleiste unter **Personal** mit wählbarer Ordner-Farbe (`+ Space`-Modal, `POST /actions/spaces`) und direkter Freigabe-Verlinkung.
+### Changed
+- Details-Seitenleiste-Toggle als Icon in den Header (links vom Profil-Avatar) verschoben.
+
+## [mokkabarista-boiler] - 0.5.2 (2026-12-14)
+### Added
+- Profil-Endpunkte für angemeldete Benutzer: `PATCH /api/me/profile` (Anzeigename), `POST /api/me/password` (Passwortwechsel mit Prüfung des aktuellen Passworts) und `POST /api/me/avatar` / `GET /api/me/avatar/{user_id}` (Avatar-Bildspeicher).
+
+## [mokkabarista-crema] - 0.7.0 (2026-12-14)
+### Added
+- Profil-Menü am Benutzer-Avatar im Header mit **Profil** (`/profile`), **Einstellungen** (`/settings`) und **Abmelden** (`/logout`).
+- Profil-Seite (`/profile`): Anzeigename ändern, Passwort ändern, Avatar-Bild hochladen.
+- Einstellungs-Seite (`/settings`): Sprachauswahl (`en`/`de`) und Theme-Auswahl (**Light**, **Dark**, **Auto (System)**).
+
+## [mokkabarista-crema] - 0.6.0 (2026-12-14)
+### Changed
+- Web-UI-Layout am OpenCloud-Dateilisten-Design ausgerichtet: dunkle Teal-Top-Bar (`#143642`) mit Logo, Pill-Suche und Benutzer-Avatar, linke Sidebar (`Persönlich` / `Admin`) inkl. Versionsanzeige im Footer, abgerundetes weißes Hauptpanel, `+ Neu` / `Upload`-Toolbar, `Modified`-Spalte (`oc:mtime`), Dateigrößen-Formatierung und Tabellen-Zusammenfassung.
+- Zweifarbiges SVG-Ordner-Icon (`FOLDER_ICON_SVG`), SVG-Action-Icons (Details/Info, Verschieben, Kopieren, Freigaben, Collabora, Download, Löschen), lokalisierte Datumsformatierung in `Modified` (`DE`: `DD.MM.YYYY, HH:MM`, `EN`: `Mon D, YYYY, HH:MM`), auf- und zuklappbare rechte Details-Seitenleiste (inkl. Persistenz über `localStorage`), direkte Dateivorschau (`GET /preview/{node_id}`) bzw. Collabora-Start beim Klick auf den Dateinamen, `+ Neu`-Dropdown-Menü (Ordner/Datei) mit Namens-Modal (`OK`/`Abbrechen`), Upload-Modal mit Multi-File- & Drag-&-Drop-Unterstützung sowie Spaltensortierung (`Name`, `Size`, `Modified`) mit Ordnern immer oben.
+
+## [mokkabarista-crema] - 0.5.1 (2026-12-14)
+### Added
+- Eigenes SVG-Logo (`ui::LOGO_SVG`) im Header und als Favicon unter `/favicon.svg` (`/favicon.ico`, `/logo.svg`).
+- Zweifarbiges SVG-Ordner-Icon (`ui::FOLDER_ICON_SVG`) in der Dateiliste.
+### Removed
+- Theme-/Dark-Mode-Umschaltung entfernt (einheitliches Clean-Cloud-Theme).
+
+## [mokkabarista-core] - 0.4.1 (2026-12-14)
+### Added
+- `lang`-Feld an `UserAccount` sowie `normalize_lang` (Deutsch `de` und Englisch `en` als Fallback).
+
+## [mokkabarista-boiler] - 0.5.1 (2026-12-14)
+### Added
+- Persistente `lang`-Spalte an `users` (inkl. SQLite-Migration) und `lang` in `AuthContext` / `GET /api/me`.
+- `PATCH /api/me/lang` für Benutzer-Sprachwechsel sowie `lang`-Unterstützung in der Admin-API (`/api/admin/users`).
+
+## [mokkabarista-crema] - 0.5.0 (2026-12-14)
+### Added
+- Mehrsprachige UI (`i18n.rs`) für **Englisch** (Fallback) und **Deutsch** pro Benutzer.
+- Sprach-Umschalter (`EN` / `DE`) in der Top-Bar (`POST /actions/lang`) sowie Sprachauswahl pro Benutzer im Admin-Bereich (`/admin`) und auf `/login`.
+
+## [mokkabarista-crema] - 0.4.1 (2026-12-14)
+### Changed
+- **Clean Cloud** als festes Material-Design-3-Theme in `ui.rs` übernommen (inkl. Light-/Darkmode-Toggle, FAB und kompakter Tabellenansicht).
+
+## [mokkabarista-crema] - 0.4.0 (2026-12-14)
+### Added
+- Material-Design-3-UI (`ui.rs`) mit **3 live umschaltbaren Design-Vorschlägen** (*1. Espresso*, *2. Clean Cloud*, *3. Gallery*) und **Light-/Darkmode-Toggle** (gespeichert in `localStorage` inkl. System-Erkennung).
+
+## [mokkabarista-core] - 0.4.0 (2026-12-14)
+### Added
+- `owner_id`-Feld an `NodeMetadata` in `model.rs`.
+
+## [mokkabarista-boiler] - 0.5.0 (2026-12-14)
+### Changed
+- Passwort-Hashing auf **Argon2id** (`argon2`) umgestellt.
+- `owner_id`-Spalte an `nodes` ergänzt; `check_node_access` berücksichtigt Owner, Admin-Rolle, Benutzer- und Gruppenfreigaben.
+- Durchgängige Autorisierungsprüfung über WebDAV (`PROPFIND` inkl. Child-Filter, `GET`/`HEAD`, `PUT`, `MKCOL`, `DELETE`, `MOVE`/`COPY`), `TUS`, `OCS` (`/ocs/v1.php/cloud/user`, `/graph/v1.0/me/drives`), Freigabe-Endpunkte und `/api/access/*` für Suche & Thumbnails.
+
+## [mokkabarista-crema] - 0.3.1 (2026-12-14)
+### Changed
+- Filterung von `cupping`-Suchtreffern (`/api/access/filter`) und Zugriffsprüfung vor Thumbnail-Proxy (`/api/access/{node_id}`) über `mokkabarista-boiler`.
+
+## [mokkabarista-core] - 0.3.1 (2026-12-14)
+### Added
+- Multi-User-, Gruppen- und Freigabe-Modelle (`UserRole`, `UserAccount`, `GroupInfo`, `ShareTargetKind`, `SharePermission`, `ShareEntry`) in `model.rs`.
+
+## [mokkabarista-boiler] - 0.4.0 (2026-12-14)
+### Added
+- Persistente SQLite-Tabellen für `users`, `groups`, `group_members` und `shares` inkl. gesalzenem SHA-256-Passwort-Hash und Admin-Seeding beim Start.
+- `AuthContext` in `auth.rs` für Benutzer- und Rollenprüfung.
+- Admin-API (`/api/admin/users`, `/api/admin/groups`, Mitgliederverwaltung, Rollen-/Status-Updates, Passwort-Reset) mit strikter `403 Forbidden`-Prüfung für Nicht-Admins.
+- Freigabe-API (`/api/me`, `/api/share-targets`, `/api/shares/{node_id}`) sowie Zugriffsprüfung in `webdav.rs` (`GET`/`HEAD`).
+- Integrationstest `multi_user_groups_shares_and_admin_rbac_work`.
+
+## [mokkabarista-crema] - 0.3.0 (2026-12-14)
+### Added
+- Login-/Logout-Flow (`/login`, `/logout` via HttpOnly-Cookie) und Benutzerkontext.
+- Freigabe-Dialog (`/shares/{node_id}`) für Benutzer und Gruppen (`read`/`write`).
+- Admin-Bereich (`/admin`) für Benutzer- und Gruppenverwaltung (nur für Admins).
+- Collabora-Editor-Integration (`/edit/{node_id}`) mit `<iframe>` und Auto-Submit-Form-POST (`access_token`).
+
+## [mokkabarista-drip] - 0.2.0 (2026-12-14)
+### Added
+- Eigenständiges CLI-/Daemon-Binary (`clap`) mit `drip sync` (`--watch`, `--interval`) und `drip status`.
+- WebDAV-Client (`dav.rs`) für rekursives `PROPFIND`, `GET`, `PUT` (mit `If-Match`), `MKCOL` und `DELETE` gegen `mokkabarista-boiler`.
+- Bidirektionale Synchronisation (`sync.rs`) mit lokalem Sync-State (`.mokkabarista-sync.json` + SHA-256), Delta-Erkennung und Konfliktsicherung (`.conflict-<ts>`).
+- End-to-End-Integrationstest (`tests/sync_flow.rs`) gegen eine laufende `mokkabarista-boiler`-Instanz.
+
+## [mokkabarista-core] - 0.3.0 (2026-12-14)
+### Added
+- WOPI-Protokolltypen und Office-MIME-Helper in `wopi.rs` (`CheckFileInfoResponse`, `WopiSessionResponse`, `WopiOverride`, `is_supported_office_file`, `office_mime_type`).
+
+## [mokkabarista-boiler] - 0.3.0 (2026-12-14)
+### Added
+- WOPI-Discovery-Client (`/hosting/discovery`), HMAC-SHA256-signierte, benutzer- und dateigebundene `access_token`-Erstellung (`POST /api/wopi/session/{file_id}`) und Token-Validierung in `wopi.rs`.
+- WOPI-Endpunkte: `GET /wopi/files/{file_id}` (`CheckFileInfo`), `GET/POST /wopi/files/{file_id}/contents` (`GetFile`/`PutFile` mit Lock-Prüfung und `JobEvent::FileUpserted` für `cupping`), `POST /wopi/files/{file_id}` (`LOCK`, `UNLOCK`, `REFRESH_LOCK`, `GET_LOCK`, `UNLOCK_AND_RELOCK`) mit persistenter `wopi_locks`-Tabelle in SQLite.
+- Integrationstest für WOPI-Session, `CheckFileInfo`, Lock-Konflikt (`409`), `PutFile` und `GetFile`.
+
+## [mokkabarista-crema] - 0.2.0 (2026-12-14)
+### Added
+- Eigenständige Rust-SSR-Web-UI (`axum`) mit Dateibrowser (`/`, `/browse/*`), Ordner-Anlage (`POST /actions/mkdir`), Multipart-Upload (`POST /actions/upload`) und Löschen (`POST /actions/delete`) über `mokkabarista-boiler`.
+- Proxy-Endpunkte für Downloads (`/api/download`), Vorschaubilder (`/api/thumbnails/{node_id}` via `mokkabarista-ristretto`) und Volltextsuche (`/api/search` & Suchansicht `/?q=...` via `mokkabarista-cupping`).
+- WebDAV-`PROPFIND`-XML-Parser (`dav_client.rs`) inkl. Unit-Test und Integrationstest (`tests/web_ui.rs`).
+
+## [mokkabarista-cupping] - 0.2.0 (2026-12-14)
+### Added
+- Persistenter Volltext-Suchindex auf Basis von `tantivy` (`index.rs`) unter `INDEX_DIR` für Dateinamen, Pfade, Metadaten und extrahierte Textinhalte.
+- Event-Endpunkt (`POST /events`) für inkrementelle Updates, Verschiebungen und Löschungen durch `mokkabarista-boiler` (`JobEvent`).
+- Such-API (`GET /search?q=...&limit=...`) sowie manueller Index-Endpunkt (`POST /index`) und `/healthz`.
+- Integrationstest (`tests/search.rs`) für Event-Indexierung, Volltextsuche und Löschung.
+
+## [mokkabarista-ristretto] - 0.2.0 (2026-12-14)
+### Added
+- Thumbnail-API (`GET /thumbnails/{node_id}`) mit `imagor`-HMAC-SHA1-URL-Signierung (`signer.rs`).
+- Disk-Cache (`cache.rs`) mit `X-Cache: HIT/MISS` und Cache-Invalidierung über `POST /events` (`JobEvent`).
+- Interner Source-Proxy (`GET /internal/source`) zur authentifizierten Abholung von Originaldateien aus `mokkabarista-boiler`.
+- Ablehnung nicht-unterstützter Dateitypen mit `415 Unsupported Media Type`.
+- Unit- und Integrationstests (`signer.rs`, `tests/thumbnailer.rs`).
+
+## [mokkabarista-core] - 0.2.1 (2026-12-14)
+### Added
+- `OcsUserPayload` und `DriveListResponse` (LibreGraph Spaces-Basis) in `protocol.rs`.
+- Header-Konstanten `ACCEPT_RANGES` und `CONTENT_RANGE` in `protocol::headers`.
+
+## [mokkabarista-boiler] - 0.2.1 (2026-12-14)
+### Added
+- Asynchroner `EventDispatcher` (`events.rs`), der `JobEvent`s an `RISTRETTO_URL` und `CUPPING_URL` sendet.
+- WebDAV `Range`-Requests (`206 Partial Content` / `416`), `If-Match`/`If-None-Match` (`412`) und `X-OC-Mtime`-Unterstützung.
+- OpenCloud Chunking v1 (`/remote.php/dav/uploads/{user}/{upload_id}`) inkl. `.file`-Assembly.
+- `/ocs/v1.php/cloud/user`, `/ocs/v2.php/cloud/user` und `/graph/v1.0/me/drives`.
+
+## [mokkabarista-core] - 0.2.0 (2026-12-14)
+### Added
+- Domain-Modelle (`NodeMetadata`, `NodeKind`, `SpaceInfo`, `TusUploadSession`) in `model.rs`.
+- OpenCloud-/WebDAV-/TUS-Protokollkonstanten und OCS-Capabilities-/Status-Typen in `protocol.rs`.
+- `JobEvent`-Enum (`FileUpserted`, `FileDeleted`, `NodeMoved`) in `events.rs`.
+
+## [mokkabarista-boiler] - 0.2.0 (2026-12-14)
+### Added
+- Dateisystem-Blob-Store + SQLite-Metadatenbank (`storage.rs`) mit Path-Traversal-Schutz.
+- Dev-Auth-Middleware (`auth.rs`) mit Basic Auth & Bearer-Token sowie öffentlichen `/healthz`- und `/status.php`-Endpunkten.
+- OpenCloud-kompatible WebDAV-Endpunkte (`/dav/*` und `/remote.php/dav/files/{user}/*`) inkl. `PROPFIND`, `GET`, `HEAD`, `PUT`, `MKCOL`, `DELETE`, `MOVE`, `COPY` und `OC-FileId`/`OC-ETag`-Headern.
+- Resumable-Upload-Endpunkte (`/tus`, `/tus/{id}`) nach TUS 1.0.0 (`OPTIONS`, `POST`, `HEAD`, `PATCH`, `DELETE`).
+- OCS-Capabilities-Stub (`/ocs/v1.php/cloud/capabilities`, `/ocs/v2.php/cloud/capabilities`).
+- Integrationstests für Auth, WebDAV-CRUD und TUS-Chunked-Upload.
+
+## [mokkabarista-core] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Library-Crate mit `ServiceInfo` und Basis-Unit-Test.
+
+## [mokkabarista-boiler] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Hauptserver-Binary-Gerüst (`BIND_ADDR`, `RISTRETTO_URL`, `CUPPING_URL`).
+
+## [mokkabarista-crema] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Web-UI-Service-Gerüst (`BIND_ADDR`, `BOILER_URL`).
+
+## [mokkabarista-ristretto] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Thumbnailer-Service-Gerüst mit `imagor`-Anbindung (`IMAGOR_URL`, `IMAGOR_SECRET`).
+
+## [mokkabarista-cupping] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Volltextsuche-Service-Gerüst (`BIND_ADDR`).
+
+## [mokkabarista-drip] - 0.1.0 (2026-12-14)
+### Added
+- Initiales Desktop-Sync-Client-CLI-Gerüst.

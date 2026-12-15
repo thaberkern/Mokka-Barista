@@ -1,0 +1,1039 @@
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http_body_util::BodyExt;
+use mokkabarista_boiler::{
+    AppState, build_router, config::Config, events::EventDispatcher, storage::Storage,
+};
+use mokkabarista_core::{events::JobEvent, protocol::TUS_PROTOCOL_VERSION};
+use tokio::sync::mpsc;
+use tower::ServiceExt;
+
+fn test_app() -> (
+    axum::Router,
+    std::path::PathBuf,
+    mpsc::UnboundedReceiver<JobEvent>,
+) {
+    let dir = std::env::temp_dir().join(format!("mokka_boiler_test_{}", uuid::Uuid::new_v4()));
+    let config = Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        data_dir: dir.clone(),
+        auth_user: "admin".to_string(),
+        auth_pass: "secret".to_string(),
+        auth_token: "tok123".to_string(),
+        tus_max_size: 1024 * 1024,
+        ristretto_url: None,
+        cupping_url: None,
+        collabora_url: None,
+        wopi_secret: "test-wopi-secret".to_string(),
+    };
+    let storage = Storage::open(&config.data_dir).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let events = EventDispatcher::new(None, None).with_test_sink(tx);
+    (
+        build_router(AppState {
+            config,
+            storage,
+            events,
+        }),
+        dir,
+        rx,
+    )
+}
+
+fn basic_auth() -> String {
+    format!("Basic {}", STANDARD.encode("admin:secret"))
+}
+
+#[tokio::test]
+async fn healthz_and_status_php_are_public_and_auth_protects_dav() {
+    let (app, dir, _) = test_app();
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/status.php").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PROPFIND")
+                .uri("/dav/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn webdav_crud_range_etag_mtime_and_events_work() {
+    let (app, dir, mut rx) = test_app();
+    let auth = basic_auth();
+
+    // MKCOL /dav/docs
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("MKCOL")
+                .uri("/dav/docs")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // PUT /dav/docs/hello.txt with X-OC-Mtime
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .header("x-oc-mtime", "1700000000")
+                .body(Body::from("hello mokka"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert!(res.headers().contains_key("oc-fileid"));
+    assert_eq!(res.headers().get("x-oc-mtime").unwrap(), "1700000000");
+    let etag = res.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
+
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileUpserted { .. }));
+
+    // If-None-Match: * should fail with 412 on existing file
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::IF_NONE_MATCH, "*")
+                .body(Body::from("overwrite"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+
+    // If-Match wrong etag -> 412
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::IF_MATCH, "\"wrong\"")
+                .body(Body::from("overwrite"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+
+    // If-Match correct etag -> 204
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::IF_MATCH, &etag)
+                .body(Body::from("hello mokka"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileUpserted { .. }));
+
+    // GET Range: bytes=6-10 -> 206 Partial Content ("mokka")
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::RANGE, "bytes=6-10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers().get("content-range").unwrap(), "bytes 6-10/11");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"mokka");
+
+    // GET Range out of bounds -> 416
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::RANGE, "bytes=100-200")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // MOVE /dav/docs/hello.txt -> /dav/docs/moved.txt
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("MOVE")
+                .uri("/dav/docs/hello.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header("destination", "http://localhost:8080/dav/docs/moved.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::NodeMoved { .. }));
+
+    // DELETE /dav/docs
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/dav/docs")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileDeleted { .. }));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tus_resumable_upload_finalizes_into_webdav() {
+    let (app, dir, mut rx) = test_app();
+    let auth = basic_auth();
+
+    let path_b64 = STANDARD.encode("/chunked.txt");
+    let ctype_b64 = STANDARD.encode("text/plain");
+    let meta = format!("path {path_b64},filetype {ctype_b64}");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/tus")
+                .header(header::AUTHORIZATION, &auth)
+                .header("tus-resumable", TUS_PROTOCOL_VERSION)
+                .header("upload-length", "11")
+                .header("upload-metadata", meta)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let location = res
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(&location)
+                .header(header::AUTHORIZATION, &auth)
+                .header("tus-resumable", TUS_PROTOCOL_VERSION)
+                .header(header::CONTENT_TYPE, "application/offset+octet-stream")
+                .header("upload-offset", "0")
+                .body(Body::from("hello "))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(&location)
+                .header(header::AUTHORIZATION, &auth)
+                .header("tus-resumable", TUS_PROTOCOL_VERSION)
+                .header(header::CONTENT_TYPE, "application/offset+octet-stream")
+                .header("upload-offset", "6")
+                .body(Body::from("world"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileUpserted { .. }));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/dav/chunked.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"hello world");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn opencloud_chunking_v1_and_ocs_user_and_graph_drives_work() {
+    let (app, dir, mut rx) = test_app();
+    let auth = basic_auth();
+
+    // OCS user
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/ocs/v1.php/cloud/user")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(text.contains("\"id\":\"admin\""));
+
+    // LibreGraph /graph/v1.0/me/drives
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/graph/v1.0/me/drives")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(text.contains("\"driveType\":\"personal\""));
+
+    // OpenCloud Chunking v1: MKCOL -> PUT chunks -> MOVE .file
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("MKCOL")
+                .uri("/remote.php/dav/uploads/admin/up-1")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/remote.php/dav/uploads/admin/up-1/00001")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from("part1-"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/remote.php/dav/uploads/admin/up-1/00002")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from("part2"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("MOVE")
+                .uri("/remote.php/dav/uploads/admin/up-1/.file")
+                .header(header::AUTHORIZATION, &auth)
+                .header(
+                    "destination",
+                    "http://localhost:8080/remote.php/dav/files/admin/assembled.txt",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileUpserted { .. }));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/remote.php/dav/files/admin/assembled.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"part1-part2");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn wopi_session_check_file_info_lock_and_put_file_work() {
+    let (app, dir, mut rx) = test_app();
+    let auth = basic_auth();
+
+    // Upload an .odt file
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/report.odt")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from("v1-odt"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let file_id = res
+        .headers()
+        .get("oc-fileid")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let _ = rx.try_recv().unwrap();
+
+    // Mint WOPI session
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/wopi/session/{file_id}"))
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let token = sess["access_token"].as_str().unwrap().to_string();
+
+    // CheckFileInfo
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/wopi/files/{file_id}?access_token={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let info: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["BaseFileName"], "report.odt");
+    assert_eq!(info["SupportsLocks"], true);
+
+    // LOCK
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/wopi/files/{file_id}?access_token={token}"))
+                .header("x-wopi-override", "LOCK")
+                .header("x-wopi-lock", "lock-abc")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // PutFile with wrong lock -> 409
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/wopi/files/{file_id}/contents?access_token={token}"))
+                .header("x-wopi-lock", "wrong-lock")
+                .body(Body::from("v2-odt"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(res.headers().get("x-wopi-lock").unwrap(), "lock-abc");
+
+    // PutFile with matching lock -> 200 + FileUpserted event
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/wopi/files/{file_id}/contents?access_token={token}"))
+                .header("x-wopi-lock", "lock-abc")
+                .body(Body::from("v2-odt"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(matches!(rx.try_recv().unwrap(), JobEvent::FileUpserted { .. }));
+
+    // GetFile returns updated bytes
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/wopi/files/{file_id}/contents?access_token={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"v2-odt");
+
+    // UNLOCK
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/wopi/files/{file_id}?access_token={token}"))
+                .header("x-wopi-override", "UNLOCK")
+                .header("x-wopi-lock", "lock-abc")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn webdav_options_copy_depth0_and_ocs_capabilities_work() {
+    let (app, dir, _) = test_app();
+    let auth = basic_auth();
+
+    // OPTIONS /dav
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/dav")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(res.headers().get("dav").unwrap(), "1, 2");
+
+    // OPTIONS /tus
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/tus")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(res.headers().get("tus-resumable").unwrap(), TUS_PROTOCOL_VERSION);
+
+    // GET /ocs/v1.php/cloud/capabilities
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/ocs/v1.php/cloud/capabilities")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
+    assert_eq!(json["ocs"]["data"]["capabilities"]["files"]["bigfilechunking"], true);
+
+    // PUT + COPY + PROPFIND Depth: 0
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/src.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from("copy-me"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("COPY")
+                .uri("/dav/src.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header("destination", "http://localhost:8080/dav/dst.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PROPFIND")
+                .uri("/dav/dst.txt")
+                .header(header::AUTHORIZATION, &auth)
+                .header("depth", "0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::MULTI_STATUS);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn multi_user_groups_shares_and_admin_rbac_work() {
+    let (app, dir, _) = test_app();
+    let admin_auth = basic_auth();
+
+    // 1. Admin creates regular user alice
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/users")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"alice","password":"pw1","role":"user"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let alice: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let alice_id = alice["id"].as_str().unwrap().to_string();
+    let alice_auth = format!("Basic {}", STANDARD.encode("alice:pw1"));
+
+    // 2. Non-admin alice gets 403 on Admin API
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/admin/users")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 3. Admin creates group "roasters" and adds alice
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/groups")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"roasters"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let grp: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let group_id = grp["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/admin/groups/{group_id}/members"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"user_id":"{alice_id}"}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // 4. Admin uploads secret.txt; alice gets 403 before sharing
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/dav/secret.txt")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::from("top-secret"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let file_id = res
+        .headers()
+        .get("oc-fileid")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/dav/secret.txt")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 5. Admin shares secret.txt with group "roasters" -> alice can read!
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/shares/{file_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(
+                    r#"{{"target_kind":"group","target_id":"{group_id}","permission":"read"}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let share: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let share_id = share["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/dav/secret.txt")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 6. Delete share -> alice gets 403 again
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/shares/{file_id}/{share_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/dav/secret.txt")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 7. Per-user language preference & English fallback
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/me/lang")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"lang":"de"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/me")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let me_json: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(me_json["lang"], "de");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/me/lang")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"lang":"es"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let lang_json: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(lang_json["lang"], "en");
+
+    // 8. Spaces: Admin creates Space, shares root_id with alice, alice lists Spaces
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/spaces")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r##"{"name":"Marketing","color":"#D9480F"}"##))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let sp: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sp_root_id = sp["root_id"].as_str().unwrap().to_string();
+
+    // Before sharing, alice does not see Marketing
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/spaces")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    // Share space root_id with alice
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/shares/{sp_root_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(
+                    r#"{{"target_kind":"user","target_id":"{alice_id}","permission":"read"}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/spaces")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "Marketing");
+    assert_eq!(list[0]["color"], "#D9480F");
+
+    // 9. Favorites & GET /api/shares
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/favorites/{sp_root_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/favorites")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let favs: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(favs.as_array().unwrap().len(), 1);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/shares")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let all_shares: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(!all_shares.as_array().unwrap().is_empty());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/favorites/{sp_root_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

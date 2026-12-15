@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/boiler",
+    "crates/crema",
+    "crates/drip",
+    "crates/ristretto",
+    "crates/cupping",
+]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"

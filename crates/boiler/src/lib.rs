@@ -1,0 +1,113 @@
+pub mod admin;
+pub mod auth;
+pub mod config;
+pub mod events;
+pub mod ocs;
+pub mod shares;
+pub mod storage;
+pub mod tus;
+pub mod webdav;
+pub mod wopi;
+
+use axum::{
+    Router,
+    middleware,
+    routing::{any, delete, get, head, options, patch, post},
+};
+
+use crate::{config::Config, events::EventDispatcher, storage::Storage};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Config,
+    pub storage: Storage,
+    pub events: EventDispatcher,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(ocs::healthz))
+        .route("/status.php", get(ocs::status_php))
+        .route("/ocs/v1.php/cloud/capabilities", get(ocs::capabilities))
+        .route("/ocs/v2.php/cloud/capabilities", get(ocs::capabilities))
+        .route("/ocs/v1.php/cloud/user", get(ocs::ocs_user))
+        .route("/ocs/v2.php/cloud/user", get(ocs::ocs_user))
+        .route("/graph/v1.0/me/drives", get(ocs::graph_me_drives))
+        .route("/api/me", get(shares::get_me))
+        .route("/api/me/lang", patch(shares::update_my_lang))
+        .route("/api/me/profile", patch(shares::update_my_profile))
+        .route("/api/me/password", post(shares::change_my_password))
+        .route("/api/me/avatar", post(shares::upload_my_avatar))
+        .route("/api/me/avatar/{user_id}", get(shares::get_avatar))
+        .route(
+            "/api/spaces",
+            get(shares::list_spaces).post(shares::create_space),
+        )
+        .route("/api/access/filter", post(shares::filter_accessible_nodes))
+        .route("/api/access/{node_id}", get(shares::check_access_single))
+        .route("/api/share-targets", get(shares::list_share_targets))
+        .route("/api/shares", get(shares::list_all_shared))
+        .route(
+            "/api/shares/{node_id}",
+            get(shares::list_shares).post(shares::create_share),
+        )
+        .route("/api/shares/{node_id}/{share_id}", delete(shares::delete_share))
+        .route("/api/favorites", get(shares::list_favorites))
+        .route(
+            "/api/favorites/{node_id}",
+            post(shares::add_favorite).delete(shares::remove_favorite),
+        )
+        .route(
+            "/api/admin/users",
+            get(admin::list_users).post(admin::create_user),
+        )
+        .route("/api/admin/users/{id}", patch(admin::update_user))
+        .route("/api/admin/users/{id}/password", post(admin::reset_password))
+        .route(
+            "/api/admin/groups",
+            get(admin::list_groups).post(admin::create_group),
+        )
+        .route(
+            "/api/admin/groups/{group_id}/members",
+            post(admin::add_group_member),
+        )
+        .route(
+            "/api/admin/groups/{group_id}/members/{user_id}",
+            delete(admin::remove_group_member),
+        )
+        .route("/api/wopi/session/{file_id}", post(wopi::create_wopi_session))
+        .route(
+            "/wopi/files/{file_id}",
+            get(wopi::check_file_info).post(wopi::file_lock_op),
+        )
+        .route(
+            "/wopi/files/{file_id}/contents",
+            get(wopi::get_file).post(wopi::put_file),
+        )
+        .route("/dav", any(webdav::handle_dav))
+        .route("/dav/", any(webdav::handle_dav))
+        .route("/dav/{*path}", any(webdav::handle_dav))
+        .route("/remote.php/dav/files/{user}", any(webdav::handle_dav))
+        .route("/remote.php/dav/files/{user}/", any(webdav::handle_dav))
+        .route("/remote.php/dav/files/{user}/{*path}", any(webdav::handle_dav))
+        .route(
+            "/remote.php/dav/uploads/{user}/{upload_id}",
+            any(webdav::handle_oc_uploads),
+        )
+        .route(
+            "/remote.php/dav/uploads/{user}/{upload_id}/{item}",
+            any(webdav::handle_oc_uploads),
+        )
+        .route("/tus", options(tus::tus_options).post(tus::tus_create))
+        .route(
+            "/tus/{id}",
+            head(tus::tus_head)
+                .patch(tus::tus_patch)
+                .delete(tus::tus_delete),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ))
+        .with_state(state)
+}

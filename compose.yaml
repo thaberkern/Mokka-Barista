@@ -1,0 +1,127 @@
+services:
+  boiler:
+    build:
+      context: .
+      args:
+        CRATE: mokkabarista-boiler
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      DATA_DIR: /var/lib/mokkabarista/boiler
+      RISTRETTO_URL: http://ristretto:8081
+      CUPPING_URL: http://cupping:8082
+      COLLABORA_URL: http://collabora:9980
+      WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
+    volumes:
+      - boiler_data:/var/lib/mokkabarista/boiler
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      ristretto:
+        condition: service_healthy
+      cupping:
+        condition: service_healthy
+
+  crema:
+    build:
+      context: .
+      args:
+        CRATE: mokkabarista-crema
+    environment:
+      BIND_ADDR: 0.0.0.0:3000
+      BOILER_URL: http://boiler:8080
+      RISTRETTO_URL: http://ristretto:8081
+      CUPPING_URL: http://cupping:8082
+      BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      boiler:
+        condition: service_healthy
+
+  ristretto:
+    build:
+      context: .
+      args:
+        CRATE: mokkabarista-ristretto
+    environment:
+      BIND_ADDR: 0.0.0.0:8081
+      CACHE_DIR: /var/cache/mokkabarista/ristretto
+      IMAGOR_URL: http://imagor:8000
+      IMAGOR_SECRET: ${IMAGOR_SECRET:-dev-secret}
+      BOILER_URL: http://boiler:8080
+      BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
+      RISTRETTO_SELF_URL: http://ristretto:8081
+    volumes:
+      - ristretto_cache:/var/cache/mokkabarista/ristretto
+    expose:
+      - "8081"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      imagor:
+        condition: service_started
+
+  imagor:
+    image: shumc/imagor:latest
+    environment:
+      PORT: 8000
+      IMAGOR_SECRET: ${IMAGOR_SECRET:-dev-secret}
+    expose:
+      - "8000"
+
+  cupping:
+    build:
+      context: .
+      args:
+        CRATE: mokkabarista-cupping
+    environment:
+      BIND_ADDR: 0.0.0.0:8082
+      INDEX_DIR: /var/lib/mokkabarista/cupping
+      BOILER_URL: http://boiler:8080
+      BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
+    volumes:
+      - cupping_index:/var/lib/mokkabarista/cupping
+    expose:
+      - "8082"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  collabora:
+    image: collabora/code:latest
+    environment:
+      aliasgroup1: http://boiler:8080
+      extra_params: --o:ssl.enable=false --o:ssl.termination=true
+      DONT_GEN_SSL_CERT: "true"
+    ports:
+      - "9980:9980"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9980/hosting/discovery"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  boiler_data:
+  ristretto_cache:
+  cupping_index:

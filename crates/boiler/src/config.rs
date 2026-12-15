@@ -1,0 +1,44 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub bind_addr: String,
+    pub data_dir: PathBuf,
+    pub auth_user: String,
+    pub auth_pass: String,
+    pub auth_token: String,
+    pub tus_max_size: u64,
+    pub ristretto_url: Option<String>,
+    pub cupping_url: Option<String>,
+    pub collabora_url: Option<String>,
+    pub wopi_secret: String,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        Self {
+            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string()),
+            data_dir: PathBuf::from(
+                std::env::var("DATA_DIR").unwrap_or_else(|_| "./data/boiler".to_string()),
+            ),
+            auth_user: std::env::var("AUTH_USER").unwrap_or_else(|_| "admin".to_string()),
+            auth_pass: std::env::var("AUTH_PASS").unwrap_or_else(|_| "admin".to_string()),
+            auth_token: std::env::var("AUTH_TOKEN").unwrap_or_else(|_| "dev-token".to_string()),
+            tus_max_size: std::env::var("TUS_MAX_SIZE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(100 * 1024 * 1024),
+            ristretto_url: std::env::var("RISTRETTO_URL")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            cupping_url: std::env::var("CUPPING_URL")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            collabora_url: std::env::var("COLLABORA_URL")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            wopi_secret: std::env::var("WOPI_SECRET")
+                .unwrap_or_else(|_| "dev-wopi-secret".to_string()),
+        }
+    }
+}

@@ -1,0 +1,1637 @@
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use argon2::{
+    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::SaltString,
+};
+use mokkabarista_core::model::{
+    GroupInfo, NodeKind, NodeMetadata, ShareEntry, SharePermission, ShareTargetKind, SpaceInfo,
+    TusUploadSession, UserAccount, UserRole, normalize_lang,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+#[derive(Debug)]
+pub enum StorageError {
+    InvalidPath(String),
+    NotFound(String),
+    AlreadyExists(String),
+    Conflict(String),
+    PreconditionFailed(String),
+    Io(std::io::Error),
+    Db(rusqlite::Error),
+}
+
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<rusqlite::Error> for StorageError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+#[derive(Clone)]
+pub struct Storage {
+    conn: Arc<Mutex<Connection>>,
+    blobs_dir: PathBuf,
+    tus_dir: PathBuf,
+    oc_uploads_dir: PathBuf,
+    avatars_dir: PathBuf,
+}
+
+impl Storage {
+    pub fn open(data_dir: &Path) -> Result<Self, StorageError> {
+        let blobs_dir = data_dir.join("blobs");
+        let tus_dir = data_dir.join("tus");
+        let oc_uploads_dir = data_dir.join("oc_uploads");
+        let avatars_dir = data_dir.join("avatars");
+        fs::create_dir_all(&blobs_dir)?;
+        fs::create_dir_all(&tus_dir)?;
+        fs::create_dir_all(&oc_uploads_dir)?;
+        fs::create_dir_all(&avatars_dir)?;
+
+        let conn = Connection::open(data_dir.join("metadata.db"))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS nodes (
+                id TEXT PRIMARY KEY,
+                parent_id TEXT,
+                owner_id TEXT NOT NULL DEFAULT 'admin',
+                path TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                content_type TEXT NOT NULL,
+                etag TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id);
+            CREATE TABLE IF NOT EXISTS tus_uploads (
+                id TEXT PRIMARY KEY,
+                target_path TEXT NOT NULL,
+                offset INTEGER NOT NULL,
+                length INTEGER,
+                content_type TEXT,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS wopi_locks (
+                file_id TEXT PRIMARY KEY,
+                lock_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                display_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                lang TEXT NOT NULL DEFAULT 'en',
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS groups (
+                id TEXT PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS group_members (
+                group_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                PRIMARY KEY (group_id, user_id)
+            );
+            CREATE TABLE IF NOT EXISTS shares (
+                id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                target_kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                permission TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS spaces (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_id TEXT NOT NULL,
+                root_path TEXT UNIQUE NOT NULL,
+                color TEXT NOT NULL DEFAULT '#143642',
+                owner_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS favorites (
+                user_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, node_id)
+            );
+            ",
+        )?;
+
+        let now = now_unix();
+        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'", []);
+        let _ = conn.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'", []);
+        let _ = conn.execute("ALTER TABLE users ADD COLUMN avatar_mime TEXT NOT NULL DEFAULT ''", []);
+        conn.execute(
+            "INSERT OR IGNORE INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
+             VALUES (?1, NULL, 'admin', '/', '', 'directory', 0, 'httpd/unix-directory', '\"root\"', ?2, ?2)",
+            params!["root", now],
+        )?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            blobs_dir,
+            tus_dir,
+            oc_uploads_dir,
+            avatars_dir,
+        })
+    }
+
+    pub fn get_node(&self, raw_path: &str) -> Result<NodeMetadata, StorageError> {
+        let path = normalize_path(raw_path)?;
+        let conn = self.conn.lock().unwrap();
+        get_node_by_path(&conn, &path)?.ok_or(StorageError::NotFound(path))
+    }
+
+    pub fn get_node_by_id(&self, id: &str) -> Result<NodeMetadata, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
+             FROM nodes WHERE id = ?1",
+            params![id],
+            row_to_node,
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(id.to_string()))
+    }
+
+    pub fn read_file_by_id(&self, id: &str) -> Result<(NodeMetadata, Vec<u8>), StorageError> {
+        let node = self.get_node_by_id(id)?;
+        if node.kind == NodeKind::Directory {
+            return Err(StorageError::Conflict("cannot read directory body".to_string()));
+        }
+        let bytes = fs::read(self.blobs_dir.join(&node.id))?;
+        Ok((node, bytes))
+    }
+
+    pub fn put_file_by_id(&self, id: &str, data: &[u8]) -> Result<NodeMetadata, StorageError> {
+        let mut node = self.get_node_by_id(id)?;
+        if node.kind == NodeKind::Directory {
+            return Err(StorageError::Conflict("target is a directory".to_string()));
+        }
+        let updated_at = now_unix();
+        let etag = compute_etag(data);
+        fs::write(self.blobs_dir.join(&node.id), data)?;
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE nodes SET size = ?1, etag = ?2, updated_at = ?3 WHERE id = ?4",
+            params![data.len() as i64, etag, updated_at, node.id],
+        )?;
+        node.size = data.len() as u64;
+        node.etag = etag;
+        node.updated_at = updated_at;
+        Ok(node)
+    }
+
+    pub fn get_wopi_lock(&self, file_id: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        conn.execute("DELETE FROM wopi_locks WHERE expires_at <= ?1", params![now])?;
+        let lock = conn
+            .query_row(
+                "SELECT lock_id FROM wopi_locks WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(lock)
+    }
+
+    pub fn acquire_wopi_lock(&self, file_id: &str, lock_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let _ = conn.execute("DELETE FROM wopi_locks WHERE expires_at <= ?1", params![now]);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT lock_id FROM wopi_locks WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        match existing {
+            Some(cur) if cur != lock_id => Err(cur),
+            _ => {
+                let expires_at = now + 1800;
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO wopi_locks (file_id, lock_id, expires_at) VALUES (?1, ?2, ?3)",
+                    params![file_id, lock_id, expires_at],
+                );
+                Ok(())
+            }
+        }
+    }
+
+    pub fn refresh_wopi_lock(&self, file_id: &str, lock_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let _ = conn.execute("DELETE FROM wopi_locks WHERE expires_at <= ?1", params![now]);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT lock_id FROM wopi_locks WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        match existing {
+            Some(cur) if cur == lock_id => {
+                let _ = conn.execute(
+                    "UPDATE wopi_locks SET expires_at = ?1 WHERE file_id = ?2",
+                    params![now + 1800, file_id],
+                );
+                Ok(())
+            }
+            Some(cur) => Err(cur),
+            None => Err(String::new()),
+        }
+    }
+
+    pub fn unlock_wopi_lock(&self, file_id: &str, lock_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let _ = conn.execute("DELETE FROM wopi_locks WHERE expires_at <= ?1", params![now]);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT lock_id FROM wopi_locks WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        match existing {
+            Some(cur) if cur == lock_id => {
+                let _ = conn.execute("DELETE FROM wopi_locks WHERE file_id = ?1", params![file_id]);
+                Ok(())
+            }
+            Some(cur) => Err(cur),
+            None => Err(String::new()),
+        }
+    }
+
+    pub fn unlock_and_relock_wopi_lock(
+        &self,
+        file_id: &str,
+        old_lock: &str,
+        new_lock: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let _ = conn.execute("DELETE FROM wopi_locks WHERE expires_at <= ?1", params![now]);
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT lock_id FROM wopi_locks WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        match existing {
+            Some(cur) if cur == old_lock => {
+                let _ = conn.execute(
+                    "UPDATE wopi_locks SET lock_id = ?1, expires_at = ?2 WHERE file_id = ?3",
+                    params![new_lock, now + 1800, file_id],
+                );
+                Ok(())
+            }
+            Some(cur) => Err(cur),
+            None => Err(String::new()),
+        }
+    }
+
+    pub fn list_all_files(&self) -> Result<Vec<NodeMetadata>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
+             FROM nodes WHERE kind = 'file'",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_node)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_children(&self, raw_path: &str) -> Result<Vec<NodeMetadata>, StorageError> {
+        let path = normalize_path(raw_path)?;
+        let conn = self.conn.lock().unwrap();
+        let parent = get_node_by_path(&conn, &path)?.ok_or_else(|| StorageError::NotFound(path.clone()))?;
+        if parent.kind != NodeKind::Directory {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
+             FROM nodes WHERE parent_id = ?1 ORDER BY kind DESC, name ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![parent.id], row_to_node)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_dir(&self, raw_path: &str) -> Result<NodeMetadata, StorageError> {
+        self.create_dir_owned(raw_path, "admin")
+    }
+
+    pub fn create_dir_owned(
+        &self,
+        raw_path: &str,
+        owner_id: &str,
+    ) -> Result<NodeMetadata, StorageError> {
+        let path = normalize_path(raw_path)?;
+        if path == "/" {
+            return Err(StorageError::AlreadyExists(path));
+        }
+        let (parent_path, name) = split_parent(&path);
+        let conn = self.conn.lock().unwrap();
+
+        if get_node_by_path(&conn, &path)?.is_some() {
+            return Err(StorageError::AlreadyExists(path));
+        }
+        let parent = get_node_by_path(&conn, &parent_path)?
+            .ok_or_else(|| StorageError::Conflict(format!("missing parent {parent_path}")))?;
+        if parent.kind != NodeKind::Directory {
+            return Err(StorageError::Conflict("parent is not a directory".to_string()));
+        }
+
+        let now = now_unix();
+        let id = Uuid::new_v4().to_string();
+        let etag = format!("\"{}\"", &id[..8]);
+        let node = NodeMetadata {
+            id: id.clone(),
+            parent_id: Some(parent.id.clone()),
+            owner_id: owner_id.to_string(),
+            path: path.clone(),
+            name,
+            kind: NodeKind::Directory,
+            size: 0,
+            content_type: "httpd/unix-directory".to_string(),
+            etag: etag.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        conn.execute(
+            "INSERT INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'directory', 0, ?6, ?7, ?8, ?8)",
+            params![
+                node.id,
+                node.parent_id,
+                node.owner_id,
+                node.path,
+                node.name,
+                node.content_type,
+                node.etag,
+                now
+            ],
+        )?;
+        Ok(node)
+    }
+
+    pub fn put_file(
+        &self,
+        raw_path: &str,
+        data: &[u8],
+        content_type: Option<&str>,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        self.put_file_owned(raw_path, data, content_type, None, "admin")
+    }
+
+    pub fn put_file_with_mtime(
+        &self,
+        raw_path: &str,
+        data: &[u8],
+        content_type: Option<&str>,
+        mtime_override: Option<i64>,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        self.put_file_owned(raw_path, data, content_type, mtime_override, "admin")
+    }
+
+    pub fn put_file_owned(
+        &self,
+        raw_path: &str,
+        data: &[u8],
+        content_type: Option<&str>,
+        mtime_override: Option<i64>,
+        owner_id: &str,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        let path = normalize_path(raw_path)?;
+        if path == "/" {
+            return Err(StorageError::Conflict("cannot overwrite root".to_string()));
+        }
+        let (parent_path, name) = split_parent(&path);
+        let conn = self.conn.lock().unwrap();
+
+        let parent = get_node_by_path(&conn, &parent_path)?
+            .ok_or_else(|| StorageError::Conflict(format!("missing parent {parent_path}")))?;
+        if parent.kind != NodeKind::Directory {
+            return Err(StorageError::Conflict("parent is not a directory".to_string()));
+        }
+
+        let existing = get_node_by_path(&conn, &path)?;
+        if let Some(ref node) = existing {
+            if node.kind == NodeKind::Directory {
+                return Err(StorageError::Conflict("target is a directory".to_string()));
+            }
+        }
+
+        let id = existing
+            .as_ref()
+            .map(|n| n.id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let effective_owner = existing
+            .as_ref()
+            .map(|n| n.owner_id.clone())
+            .unwrap_or_else(|| owner_id.to_string());
+        let created_at = existing.as_ref().map(|n| n.created_at).unwrap_or_else(now_unix);
+        let updated_at = mtime_override.unwrap_or_else(now_unix);
+        let etag = compute_etag(data);
+        let ctype = content_type
+            .filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+
+        fs::write(self.blobs_dir.join(&id), data)?;
+
+        let node = NodeMetadata {
+            id: id.clone(),
+            parent_id: Some(parent.id),
+            owner_id: effective_owner,
+            path: path.clone(),
+            name,
+            kind: NodeKind::File,
+            size: data.len() as u64,
+            content_type: ctype,
+            etag,
+            created_at,
+            updated_at,
+        };
+
+        if existing.is_some() {
+            conn.execute(
+                "UPDATE nodes SET size = ?1, content_type = ?2, etag = ?3, updated_at = ?4 WHERE id = ?5",
+                params![node.size as i64, node.content_type, node.etag, updated_at, node.id],
+            )?;
+            Ok((node, false))
+        } else {
+            conn.execute(
+                "INSERT INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'file', ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    node.id,
+                    node.parent_id,
+                    node.owner_id,
+                    node.path,
+                    node.name,
+                    node.size as i64,
+                    node.content_type,
+                    node.etag,
+                    node.created_at,
+                    node.updated_at
+                ],
+            )?;
+            Ok((node, true))
+        }
+    }
+
+    pub fn read_file(&self, raw_path: &str) -> Result<(NodeMetadata, Vec<u8>), StorageError> {
+        let node = self.get_node(raw_path)?;
+        if node.kind == NodeKind::Directory {
+            return Err(StorageError::Conflict("cannot read directory body".to_string()));
+        }
+        let bytes = fs::read(self.blobs_dir.join(&node.id))?;
+        Ok((node, bytes))
+    }
+
+    pub fn delete_node(&self, raw_path: &str) -> Result<NodeMetadata, StorageError> {
+        let path = normalize_path(raw_path)?;
+        if path == "/" {
+            return Err(StorageError::Conflict("cannot delete root".to_string()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let node = get_node_by_path(&conn, &path)?.ok_or(StorageError::NotFound(path.clone()))?;
+
+        if node.kind == NodeKind::File {
+            let _ = fs::remove_file(self.blobs_dir.join(&node.id));
+            conn.execute("DELETE FROM nodes WHERE id = ?1", params![node.id])?;
+        } else {
+            let prefix = format!("{path}/%");
+            let mut stmt = conn.prepare("SELECT id, kind FROM nodes WHERE path = ?1 OR path LIKE ?2")?;
+            let targets = stmt
+                .query_map(params![path, prefix], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            for (id, kind) in targets {
+                if kind == "file" {
+                    let _ = fs::remove_file(self.blobs_dir.join(&id));
+                }
+                conn.execute("DELETE FROM nodes WHERE id = ?1", params![id])?;
+            }
+        }
+        Ok(node)
+    }
+
+    pub fn move_node(
+        &self,
+        raw_src: &str,
+        raw_dst: &str,
+        overwrite: bool,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        let src_path = normalize_path(raw_src)?;
+        let dst_path = normalize_path(raw_dst)?;
+        if src_path == "/" || dst_path == "/" {
+            return Err(StorageError::Conflict("cannot move root".to_string()));
+        }
+        if src_path == dst_path {
+            let node = self.get_node(&src_path)?;
+            return Ok((node, false));
+        }
+        if dst_path.starts_with(&format!("{src_path}/")) {
+            return Err(StorageError::Conflict("cannot move directory into itself".to_string()));
+        }
+
+        let (dst_parent_path, dst_name) = split_parent(&dst_path);
+        let replaced = {
+            let conn = self.conn.lock().unwrap();
+            let dst_exists = get_node_by_path(&conn, &dst_path)?.is_some();
+            if dst_exists && !overwrite {
+                return Err(StorageError::PreconditionFailed("destination exists".to_string()));
+            }
+            dst_exists
+        };
+        if replaced {
+            self.delete_node(&dst_path)?;
+        }
+
+        let conn = self.conn.lock().unwrap();
+        let src_node = get_node_by_path(&conn, &src_path)?.ok_or(StorageError::NotFound(src_path.clone()))?;
+        let dst_parent = get_node_by_path(&conn, &dst_parent_path)?
+            .ok_or_else(|| StorageError::Conflict(format!("missing parent {dst_parent_path}")))?;
+        if dst_parent.kind != NodeKind::Directory {
+            return Err(StorageError::Conflict("destination parent is not a directory".to_string()));
+        }
+
+        let now = now_unix();
+        conn.execute(
+            "UPDATE nodes SET parent_id = ?1, path = ?2, name = ?3, updated_at = ?4 WHERE id = ?5",
+            params![dst_parent.id, dst_path, dst_name, now, src_node.id],
+        )?;
+
+        if src_node.kind == NodeKind::Directory {
+            let old_prefix = format!("{src_path}/");
+            let mut stmt = conn.prepare("SELECT id, path FROM nodes WHERE path LIKE ?1")?;
+            let descendants = stmt
+                .query_map(params![format!("{old_prefix}%")], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            for (desc_id, desc_path) in descendants {
+                let suffix = &desc_path[old_prefix.len()..];
+                let new_desc_path = format!("{dst_path}/{suffix}");
+                conn.execute(
+                    "UPDATE nodes SET path = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![new_desc_path, now, desc_id],
+                )?;
+            }
+        }
+
+        let updated = get_node_by_path(&conn, &dst_path)?.unwrap();
+        Ok((updated, !replaced))
+    }
+
+    pub fn copy_node(
+        &self,
+        raw_src: &str,
+        raw_dst: &str,
+        overwrite: bool,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        let src_path = normalize_path(raw_src)?;
+        let dst_path = normalize_path(raw_dst)?;
+        if src_path == "/" || dst_path == "/" {
+            return Err(StorageError::Conflict("cannot copy root".to_string()));
+        }
+        if dst_path.starts_with(&format!("{src_path}/")) {
+            return Err(StorageError::Conflict("cannot copy directory into itself".to_string()));
+        }
+
+        let src_node = self.get_node(&src_path)?;
+        let dst_exists = self.get_node(&dst_path).is_ok();
+        if dst_exists && !overwrite {
+            return Err(StorageError::PreconditionFailed("destination exists".to_string()));
+        }
+        if dst_exists {
+            self.delete_node(&dst_path)?;
+        }
+
+        if src_node.kind == NodeKind::File {
+            let (_, bytes) = self.read_file(&src_path)?;
+            return self.put_file(&dst_path, &bytes, Some(&src_node.content_type));
+        }
+
+        let dir_node = self.create_dir(&dst_path)?;
+        for child in self.list_children(&src_path)? {
+            let child_dst = format!("{dst_path}/{}", child.name);
+            self.copy_node(&child.path, &child_dst, true)?;
+        }
+        Ok((dir_node, !dst_exists))
+    }
+
+    pub fn create_tus_upload(
+        &self,
+        raw_target_path: &str,
+        length: Option<u64>,
+        content_type: Option<String>,
+    ) -> Result<TusUploadSession, StorageError> {
+        let target_path = normalize_path(raw_target_path)?;
+        if target_path == "/" {
+            return Err(StorageError::Conflict("invalid target path".to_string()));
+        }
+        let (parent_path, _) = split_parent(&target_path);
+        {
+            let conn = self.conn.lock().unwrap();
+            let parent = get_node_by_path(&conn, &parent_path)?
+                .ok_or_else(|| StorageError::Conflict(format!("missing parent {parent_path}")))?;
+            if parent.kind != NodeKind::Directory {
+                return Err(StorageError::Conflict("parent is not a directory".to_string()));
+            }
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        fs::write(self.tus_dir.join(&id), b"")?;
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO tus_uploads (id, target_path, offset, length, content_type, created_at)
+             VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+            params![id, target_path, length.map(|l| l as i64), content_type, now],
+        )?;
+
+        Ok(TusUploadSession {
+            id,
+            target_path,
+            offset: 0,
+            length,
+            content_type,
+            created_at: now,
+        })
+    }
+
+    pub fn get_tus_upload(&self, id: &str) -> Result<TusUploadSession, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, target_path, offset, length, content_type, created_at FROM tus_uploads WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(TusUploadSession {
+                    id: r.get(0)?,
+                    target_path: r.get(1)?,
+                    offset: r.get::<_, i64>(2)? as u64,
+                    length: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+                    content_type: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(id.to_string()))
+    }
+
+    pub fn append_tus_chunk(
+        &self,
+        id: &str,
+        expected_offset: u64,
+        chunk: &[u8],
+    ) -> Result<(TusUploadSession, Option<NodeMetadata>), StorageError> {
+        let mut session = self.get_tus_upload(id)?;
+        if session.offset != expected_offset {
+            return Err(StorageError::Conflict(format!(
+                "offset mismatch: expected {}, got {}",
+                session.offset, expected_offset
+            )));
+        }
+
+        let new_offset = session.offset + chunk.len() as u64;
+        if let Some(max_len) = session.length {
+            if new_offset > max_len {
+                return Err(StorageError::Conflict("upload exceeds declared length".to_string()));
+            }
+        }
+
+        let tus_file = self.tus_dir.join(id);
+        let mut file = OpenOptions::new().write(true).open(&tus_file)?;
+        file.seek(SeekFrom::Start(session.offset))?;
+        file.write_all(chunk)?;
+        file.flush()?;
+        drop(file);
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE tus_uploads SET offset = ?1 WHERE id = ?2",
+                params![new_offset as i64, id],
+            )?;
+        }
+        session.offset = new_offset;
+
+        if session.length == Some(new_offset) {
+            let mut buf = Vec::with_capacity(new_offset as usize);
+            fs::File::open(&tus_file)?.read_to_end(&mut buf)?;
+            let (node, _) = self.put_file(
+                &session.target_path,
+                &buf,
+                session.content_type.as_deref(),
+            )?;
+            let _ = fs::remove_file(&tus_file);
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM tus_uploads WHERE id = ?1", params![id])?;
+            return Ok((session, Some(node)));
+        }
+
+        Ok((session, None))
+    }
+
+    pub fn delete_tus_upload(&self, id: &str) -> Result<(), StorageError> {
+        let _ = self.get_tus_upload(id)?;
+        let _ = fs::remove_file(self.tus_dir.join(id));
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM tus_uploads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn create_oc_upload(&self, user: &str, upload_id: &str) -> Result<(), StorageError> {
+        let dir = self.oc_upload_dir(user, upload_id)?;
+        if dir.exists() {
+            return Err(StorageError::AlreadyExists(upload_id.to_string()));
+        }
+        fs::create_dir_all(&dir)?;
+        Ok(())
+    }
+
+    pub fn put_oc_chunk(
+        &self,
+        user: &str,
+        upload_id: &str,
+        chunk_name: &str,
+        data: &[u8],
+    ) -> Result<(), StorageError> {
+        validate_segment(chunk_name)?;
+        let dir = self.oc_upload_dir(user, upload_id)?;
+        if !dir.exists() {
+            return Err(StorageError::NotFound(upload_id.to_string()));
+        }
+        fs::write(dir.join(chunk_name), data)?;
+        Ok(())
+    }
+
+    pub fn assemble_oc_upload(
+        &self,
+        user: &str,
+        upload_id: &str,
+        target_path: &str,
+        content_type: Option<&str>,
+        mtime_override: Option<i64>,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        let dir = self.oc_upload_dir(user, upload_id)?;
+        if !dir.exists() {
+            return Err(StorageError::NotFound(upload_id.to_string()));
+        }
+        let mut chunk_names: Vec<String> = fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        chunk_names.sort();
+
+        let mut assembled = Vec::new();
+        for name in chunk_names {
+            let bytes = fs::read(dir.join(name))?;
+            assembled.extend_from_slice(&bytes);
+        }
+
+        let res = self.put_file_with_mtime(target_path, &assembled, content_type, mtime_override)?;
+        let _ = fs::remove_dir_all(&dir);
+        Ok(res)
+    }
+
+    pub fn delete_oc_upload(&self, user: &str, upload_id: &str) -> Result<(), StorageError> {
+        let dir = self.oc_upload_dir(user, upload_id)?;
+        if !dir.exists() {
+            return Err(StorageError::NotFound(upload_id.to_string()));
+        }
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    pub fn ensure_seed_admin(&self, username: &str, password: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = ?1",
+                params![username],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            let now = now_unix();
+            let hash = hash_password(password);
+            conn.execute(
+                "INSERT INTO users (id, username, display_name, email, password_hash, role, active, created_at)
+                 VALUES ('admin', ?1, ?1, ?2, ?3, 'admin', 1, ?4)",
+                params![username, format!("{username}@mokkabarista.local"), hash, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn authenticate_user(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<UserAccount>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, username, display_name, email, password_hash, role, active, lang, created_at
+                 FROM users WHERE username = ?1",
+                params![username],
+                |r| {
+                    let active: i64 = r.get(6)?;
+                    let role_str: String = r.get(5)?;
+                    let lang_str: String = r.get(7)?;
+                    let hash: String = r.get(4)?;
+                    Ok((
+                        UserAccount {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            display_name: r.get(2)?,
+                            email: r.get(3)?,
+                            role: UserRole::parse(&role_str).unwrap_or(UserRole::User),
+                            active: active != 0,
+                            lang: normalize_lang(&lang_str).to_string(),
+                            created_at: r.get(8)?,
+                        },
+                        hash,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((user, hash)) = row {
+            if user.active && verify_password(password, &hash) {
+                return Ok(Some(user));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn list_users(&self) -> Result<Vec<UserAccount>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, username, display_name, email, role, active, lang, created_at
+             FROM users ORDER BY username ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let role_str: String = r.get(4)?;
+                let active: i64 = r.get(5)?;
+                let lang_str: String = r.get(6)?;
+                Ok(UserAccount {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    email: r.get(3)?,
+                    role: UserRole::parse(&role_str).unwrap_or(UserRole::User),
+                    active: active != 0,
+                    lang: normalize_lang(&lang_str).to_string(),
+                    created_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_user(
+        &self,
+        username: &str,
+        password: &str,
+        display_name: &str,
+        email: &str,
+        role: UserRole,
+        lang: &str,
+    ) -> Result<UserAccount, StorageError> {
+        let clean = username.trim();
+        if clean.is_empty() {
+            return Err(StorageError::InvalidPath("empty username".to_string()));
+        }
+        let norm_lang = normalize_lang(lang).to_string();
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = ?1",
+                params![clean],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Err(StorageError::AlreadyExists(clean.to_string()));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        let hash = hash_password(password);
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, email, password_hash, role, active, lang, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+            params![id, clean, display_name, email, hash, role.as_str(), norm_lang, now],
+        )?;
+        Ok(UserAccount {
+            id,
+            username: clean.to_string(),
+            display_name: display_name.to_string(),
+            email: email.to_string(),
+            role,
+            active: true,
+            lang: norm_lang,
+            created_at: now,
+        })
+    }
+
+    pub fn update_user(
+        &self,
+        id: &str,
+        role: Option<UserRole>,
+        active: Option<bool>,
+        lang: Option<&str>,
+    ) -> Result<UserAccount, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(r) = role {
+            conn.execute(
+                "UPDATE users SET role = ?1 WHERE id = ?2",
+                params![r.as_str(), id],
+            )?;
+        }
+        if let Some(a) = active {
+            conn.execute(
+                "UPDATE users SET active = ?1 WHERE id = ?2",
+                params![if a { 1i64 } else { 0i64 }, id],
+            )?;
+        }
+        if let Some(l) = lang {
+            conn.execute(
+                "UPDATE users SET lang = ?1 WHERE id = ?2",
+                params![normalize_lang(l), id],
+            )?;
+        }
+        conn.query_row(
+            "SELECT id, username, display_name, email, role, active, lang, created_at FROM users WHERE id = ?1",
+            params![id],
+            |r| {
+                let role_str: String = r.get(4)?;
+                let active_i: i64 = r.get(5)?;
+                let lang_str: String = r.get(6)?;
+                Ok(UserAccount {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(2)?,
+                    email: r.get(3)?,
+                    role: UserRole::parse(&role_str).unwrap_or(UserRole::User),
+                    active: active_i != 0,
+                    lang: normalize_lang(&lang_str).to_string(),
+                    created_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(id.to_string()))
+    }
+
+    pub fn set_user_lang(&self, id: &str, lang: &str) -> Result<String, StorageError> {
+        let norm = normalize_lang(lang).to_string();
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE users SET lang = ?1 WHERE id = ?2",
+            params![norm, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(norm)
+    }
+
+    pub fn get_user_profile_meta(&self, id: &str) -> Option<(String, bool)> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT display_name, avatar_mime FROM users WHERE id = ?1",
+            params![id],
+            |r| {
+                let d: String = r.get(0)?;
+                let m: String = r.get(1)?;
+                Ok((d, !m.is_empty()))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn update_display_name(&self, id: &str, display_name: &str) -> Result<String, StorageError> {
+        let clean = display_name.trim();
+        if clean.is_empty() {
+            return Err(StorageError::InvalidPath("empty display_name".to_string()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE users SET display_name = ?1 WHERE id = ?2",
+            params![clean, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(clean.to_string())
+    }
+
+    pub fn change_own_password(
+        &self,
+        id: &str,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT password_hash FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(hash) = stored else {
+            return Err(StorageError::NotFound(id.to_string()));
+        };
+        if !verify_password(current_password, &hash) {
+            return Err(StorageError::PreconditionFailed(
+                "invalid current password".to_string(),
+            ));
+        }
+        let new_hash = hash_password(new_password);
+        conn.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![new_hash, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_user_avatar(
+        &self,
+        id: &str,
+        bytes: &[u8],
+        mime: &str,
+    ) -> Result<(), StorageError> {
+        validate_segment(id)?;
+        fs::write(self.avatars_dir.join(id), bytes)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE users SET avatar_mime = ?1 WHERE id = ?2",
+            params![mime, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_user_avatar(&self, id: &str) -> Result<Option<(Vec<u8>, String)>, StorageError> {
+        validate_segment(id)?;
+        let conn = self.conn.lock().unwrap();
+        let mime: Option<String> = conn
+            .query_row(
+                "SELECT avatar_mime FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(m) = mime.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let path = self.avatars_dir.join(id);
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some((fs::read(path)?, m)))
+    }
+
+    pub fn create_space(
+        &self,
+        name: &str,
+        color: &str,
+        owner_id: &str,
+    ) -> Result<SpaceInfo, StorageError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(StorageError::InvalidPath("empty space name".to_string()));
+        }
+        let clean_color = if color.starts_with('#') && (color.len() == 7 || color.len() == 4) {
+            color.to_string()
+        } else {
+            "#143642".to_string()
+        };
+
+        if self.get_node("/spaces").is_err() {
+            let _ = self.create_dir_owned("/spaces", "admin");
+        }
+        let space_id = Uuid::new_v4().to_string();
+        let root_path = format!("/spaces/{space_id}");
+        let root_node = self.create_dir_owned(&root_path, owner_id)?;
+        let now = now_unix();
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO spaces (id, name, root_id, root_path, color, owner_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                space_id,
+                clean_name,
+                root_node.id,
+                root_path,
+                clean_color,
+                owner_id,
+                now
+            ],
+        )?;
+
+        Ok(SpaceInfo {
+            id: space_id,
+            name: clean_name.to_string(),
+            root_id: root_node.id,
+            root_path,
+            color: clean_color,
+            owner_id: owner_id.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_spaces_for_user(
+        &self,
+        user_id: &str,
+        role: UserRole,
+    ) -> Result<Vec<SpaceInfo>, StorageError> {
+        let all = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id, name, root_id, root_path, color, owner_id, created_at
+                 FROM spaces ORDER BY created_at ASC",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SpaceInfo {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        root_id: r.get(2)?,
+                        root_path: r.get(3)?,
+                        color: r.get(4)?,
+                        owner_id: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        let mut visible = Vec::new();
+        for sp in all {
+            if role == UserRole::Admin
+                || sp.owner_id == user_id
+                || self.check_node_access(&sp.root_id, user_id, role, false)?
+            {
+                visible.push(sp);
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn add_favorite(&self, user_id: &str, node_id: &str) -> Result<(), StorageError> {
+        let _ = self.get_node_by_id(node_id)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO favorites (user_id, node_id, created_at) VALUES (?1, ?2, ?3)",
+            params![user_id, node_id, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_favorite(&self, user_id: &str, node_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM favorites WHERE user_id = ?1 AND node_id = ?2",
+            params![user_id, node_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_favorites(&self, user_id: &str) -> Result<Vec<NodeMetadata>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
+             FROM favorites f
+             JOIN nodes n ON f.node_id = n.id
+             WHERE f.user_id = ?1
+             ORDER BY f.created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], row_to_node)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_shared_by_user(
+        &self,
+        user_id: &str,
+        role: UserRole,
+    ) -> Result<Vec<(ShareEntry, NodeMetadata)>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let sql = if role == UserRole::Admin {
+            "SELECT s.id, s.node_id, s.target_kind, s.target_id, s.permission, s.created_by, s.created_at,
+                    n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
+             FROM shares s
+             JOIN nodes n ON s.node_id = n.id
+             ORDER BY s.created_at DESC"
+        } else {
+            "SELECT s.id, s.node_id, s.target_kind, s.target_id, s.permission, s.created_by, s.created_at,
+                    n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
+             FROM shares s
+             JOIN nodes n ON s.node_id = n.id
+             WHERE s.created_by = ?1 OR n.owner_id = ?1
+             ORDER BY s.created_at DESC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| {
+            let kind_str: String = r.get(2)?;
+            let perm_str: String = r.get(4)?;
+            let share = ShareEntry {
+                id: r.get(0)?,
+                node_id: r.get(1)?,
+                target_kind: ShareTargetKind::parse(&kind_str).unwrap_or(ShareTargetKind::User),
+                target_id: r.get(3)?,
+                permission: SharePermission::parse(&perm_str).unwrap_or(SharePermission::Read),
+                created_by: r.get(5)?,
+                created_at: r.get(6)?,
+            };
+            let nkind_str: String = r.get(12)?;
+            let node = NodeMetadata {
+                id: r.get(7)?,
+                parent_id: r.get(8)?,
+                owner_id: r.get(9)?,
+                path: r.get(10)?,
+                name: r.get(11)?,
+                kind: if nkind_str == "directory" {
+                    NodeKind::Directory
+                } else {
+                    NodeKind::File
+                },
+                size: r.get::<_, i64>(13)? as u64,
+                content_type: r.get(14)?,
+                etag: r.get(15)?,
+                created_at: r.get(16)?,
+                updated_at: r.get(17)?,
+            };
+            Ok((share, node))
+        };
+        let rows = if role == UserRole::Admin {
+            stmt.query_map([], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map(params![user_id], map_row)?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn reset_user_password(&self, id: &str, new_password: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let hash = hash_password(new_password);
+        let changed = conn.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![hash, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<GroupInfo>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, name, created_at FROM groups ORDER BY name ASC")?;
+        let groups = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut out = Vec::with_capacity(groups.len());
+        for (id, name, created_at) in groups {
+            let mut mstmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1")?;
+            let members = mstmt
+                .query_map(params![id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(GroupInfo {
+                id,
+                name,
+                members,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn create_group(&self, name: &str) -> Result<GroupInfo, StorageError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(StorageError::InvalidPath("empty group name".to_string()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<String> = conn
+            .query_row("SELECT id FROM groups WHERE name = ?1", params![clean], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if exists.is_some() {
+            return Err(StorageError::AlreadyExists(clean.to_string()));
+        }
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO groups (id, name, created_at) VALUES (?1, ?2, ?3)",
+            params![id, clean, now],
+        )?;
+        Ok(GroupInfo {
+            id,
+            name: clean.to_string(),
+            members: Vec::new(),
+            created_at: now,
+        })
+    }
+
+    pub fn add_group_member(&self, group_id: &str, user_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?1, ?2)",
+            params![group_id, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_group_member(&self, group_id: &str, user_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+            params![group_id, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_shares_for_node(&self, node_id: &str) -> Result<Vec<ShareEntry>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, node_id, target_kind, target_id, permission, created_by, created_at
+             FROM shares WHERE node_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![node_id], |r| {
+                let kind_str: String = r.get(2)?;
+                let perm_str: String = r.get(4)?;
+                Ok(ShareEntry {
+                    id: r.get(0)?,
+                    node_id: r.get(1)?,
+                    target_kind: ShareTargetKind::parse(&kind_str).unwrap_or(ShareTargetKind::User),
+                    target_id: r.get(3)?,
+                    permission: SharePermission::parse(&perm_str).unwrap_or(SharePermission::Read),
+                    created_by: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_share(
+        &self,
+        node_id: &str,
+        target_kind: ShareTargetKind,
+        target_id: &str,
+        permission: SharePermission,
+        created_by: &str,
+    ) -> Result<ShareEntry, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO shares (id, node_id, target_kind, target_id, permission, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                node_id,
+                target_kind.as_str(),
+                target_id,
+                permission.as_str(),
+                created_by,
+                now
+            ],
+        )?;
+        Ok(ShareEntry {
+            id,
+            node_id: node_id.to_string(),
+            target_kind,
+            target_id: target_id.to_string(),
+            permission,
+            created_by: created_by.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn delete_share(&self, share_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn.execute("DELETE FROM shares WHERE id = ?1", params![share_id])?;
+        if deleted == 0 {
+            return Err(StorageError::NotFound(share_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn check_node_access(
+        &self,
+        node_id: &str,
+        user_id: &str,
+        role: UserRole,
+        write_required: bool,
+    ) -> Result<bool, StorageError> {
+        if role == UserRole::Admin {
+            return Ok(true);
+        }
+        let conn = self.conn.lock().unwrap();
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT owner_id FROM nodes WHERE id = ?1",
+                params![node_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if owner.as_deref() == Some(user_id) {
+            return Ok(true);
+        }
+        let perm_filter = if write_required {
+            "permission = 'write'"
+        } else {
+            "permission IN ('read', 'write')"
+        };
+        let direct_sql = format!(
+            "SELECT 1 FROM shares WHERE node_id = ?1 AND target_kind = 'user' AND target_id = ?2 AND {perm_filter} LIMIT 1"
+        );
+        let has_direct: Option<i64> = conn
+            .query_row(&direct_sql, params![node_id, user_id], |r| r.get(0))
+            .optional()?;
+        if has_direct.is_some() {
+            return Ok(true);
+        }
+
+        let group_sql = format!(
+            "SELECT 1 FROM shares s
+             JOIN group_members gm ON s.target_id = gm.group_id
+             WHERE s.node_id = ?1 AND s.target_kind = 'group' AND gm.user_id = ?2 AND {perm_filter} LIMIT 1"
+        );
+        let has_group: Option<i64> = conn
+            .query_row(&group_sql, params![node_id, user_id], |r| r.get(0))
+            .optional()?;
+        Ok(has_group.is_some())
+    }
+
+    fn oc_upload_dir(&self, user: &str, upload_id: &str) -> Result<PathBuf, StorageError> {
+        validate_segment(user)?;
+        validate_segment(upload_id)?;
+        Ok(self.oc_uploads_dir.join(user).join(upload_id))
+    }
+}
+
+fn validate_segment(seg: &str) -> Result<(), StorageError> {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains('/') || seg.contains('\\') || seg.contains('\0') {
+        return Err(StorageError::InvalidPath(format!("invalid path segment: {seg}")));
+    }
+    Ok(())
+}
+
+pub fn normalize_path(raw: &str) -> Result<String, StorageError> {
+    if raw.contains('\0') {
+        return Err(StorageError::InvalidPath("null byte in path".to_string()));
+    }
+    let mut parts = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err(StorageError::InvalidPath("path traversal not allowed".to_string()));
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        Ok("/".to_string())
+    } else {
+        Ok(format!("/{}", parts.join("/")))
+    }
+}
+
+fn split_parent(path: &str) -> (String, String) {
+    match path.rfind('/') {
+        Some(0) => ("/".to_string(), path[1..].to_string()),
+        Some(idx) => (path[..idx].to_string(), path[idx + 1..].to_string()),
+        None => ("/".to_string(), path.to_string()),
+    }
+}
+
+fn get_node_by_path(conn: &Connection, path: &str) -> Result<Option<NodeMetadata>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
+         FROM nodes WHERE path = ?1",
+        params![path],
+        row_to_node,
+    )
+    .optional()
+}
+
+fn row_to_node(r: &rusqlite::Row<'_>) -> Result<NodeMetadata, rusqlite::Error> {
+    let kind_str: String = r.get(5)?;
+    let kind = if kind_str == "directory" {
+        NodeKind::Directory
+    } else {
+        NodeKind::File
+    };
+    Ok(NodeMetadata {
+        id: r.get(0)?,
+        parent_id: r.get(1)?,
+        owner_id: r.get(2)?,
+        path: r.get(3)?,
+        name: r.get(4)?,
+        kind,
+        size: r.get::<_, i64>(6)? as u64,
+        content_type: r.get(7)?,
+        etag: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+fn compute_etag(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hex::encode(hasher.finalize());
+    format!("\"{}\"", &digest[..16])
+}
+
+fn hash_password(password: &str) -> String {
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes()).expect("valid salt");
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("argon2id hashing failed")
+        .to_string()
+}
+
+fn verify_password(password: &str, stored: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}

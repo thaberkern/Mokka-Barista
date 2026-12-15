@@ -1,0 +1,208 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeMetadata {
+    pub id: String,
+    pub parent_id: Option<String>,
+    #[serde(default = "default_owner")]
+    pub owner_id: String,
+    pub path: String,
+    pub name: String,
+    pub kind: NodeKind,
+    pub size: u64,
+    pub content_type: String,
+    pub etag: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn default_owner() -> String {
+    "admin".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceInfo {
+    pub id: String,
+    pub name: String,
+    pub root_id: String,
+    #[serde(default)]
+    pub root_path: String,
+    #[serde(default = "default_space_color")]
+    pub color: String,
+    #[serde(default = "default_owner")]
+    pub owner_id: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+fn default_space_color() -> String {
+    "#143642".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TusUploadSession {
+    pub id: String,
+    pub target_path: String,
+    pub offset: u64,
+    pub length: Option<u64>,
+    pub content_type: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserRole {
+    Admin,
+    User,
+}
+
+impl UserRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::User => "user",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "admin" => Some(Self::Admin),
+            "user" => Some(Self::User),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserAccount {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+    pub role: UserRole,
+    pub active: bool,
+    #[serde(default = "default_lang")]
+    pub lang: String,
+    pub created_at: i64,
+}
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+
+pub fn normalize_lang(raw: &str) -> &'static str {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed == "de" || trimmed.starts_with("de-") || trimmed.starts_with("de_") {
+        "de"
+    } else {
+        "en"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShareTargetKind {
+    User,
+    Group,
+}
+
+impl ShareTargetKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Group => "group",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Some(Self::User),
+            "group" => Some(Self::Group),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharePermission {
+    Read,
+    Write,
+}
+
+impl SharePermission {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareEntry {
+    pub id: String,
+    pub node_id: String,
+    pub target_kind: ShareTargetKind,
+    pub target_id: String,
+    pub permission: SharePermission,
+    pub created_by: String,
+    pub created_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_metadata_roundtrip_json() {
+        let node = NodeMetadata {
+            id: "node-1".to_string(),
+            parent_id: Some("root".to_string()),
+            owner_id: "admin".to_string(),
+            path: "/docs/readme.txt".to_string(),
+            name: "readme.txt".to_string(),
+            kind: NodeKind::File,
+            size: 12,
+            content_type: "text/plain".to_string(),
+            etag: "\"abc\"".to_string(),
+            created_at: 100,
+            updated_at: 200,
+        };
+        let json = serde_json::to_string(&node).unwrap();
+        let parsed: NodeMetadata = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, node);
+    }
+
+    #[test]
+    fn normalize_lang_falls_back_to_english() {
+        assert_eq!(normalize_lang("de"), "de");
+        assert_eq!(normalize_lang("DE-AT"), "de");
+        assert_eq!(normalize_lang("en"), "en");
+        assert_eq!(normalize_lang("fr"), "en");
+        assert_eq!(normalize_lang(""), "en");
+    }
+}
