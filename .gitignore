@@ -5,4 +5,6 @@ cache/
 *.db-wal
 *.db-shm
 .DS_Store
+.env
+backups/
 OpenCloud_Filemanagement_Vorschau_Dateilisten_Ansicht_2400px_.jpg

@@ -776,7 +776,24 @@ async fn shared_page(State(state): State<AppState>, headers_map: HeaderMap) -> R
         Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
         _ => Vec::new(),
     };
-    Html(ui::render_shared_list_html(&me, &spaces, &items)).into_response()
+    let targets_url = format!("{}/api/share-targets", state.config.boiler_url.trim_end_matches('/'));
+    let targets: ShareTargets = match state
+        .client
+        .get(&targets_url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(ShareTargets {
+            users: Vec::new(),
+            groups: Vec::new(),
+        }),
+        _ => ShareTargets {
+            users: Vec::new(),
+            groups: Vec::new(),
+        },
+    };
+    Html(ui::render_shared_list_html(&me, &spaces, &items, &targets)).into_response()
 }
 
 async fn logout() -> Response {

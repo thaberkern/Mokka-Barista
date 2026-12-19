@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use mokkabarista_core::{
-    model::{GroupInfo, ShareEntry, SpaceInfo, UserAccount},
+    model::{GroupInfo, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
     wopi::{WopiSessionResponse, is_supported_office_file},
 };
 
@@ -519,6 +519,7 @@ const MORE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const LIST_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>"##;
 const GRID_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>"##;
 const STAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
+const STAR_FILLED_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#F59F00" stroke="#F59F00" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
 
 fn folder_icon_colored(color: &str) -> String {
     let c = html_escape(color);
@@ -887,17 +888,18 @@ fn render_browser_inner(
         );
 
         let is_fav = fav_ids.contains(&entry.id);
-        let (fav_action, fav_label) = if is_fav {
-            ("remove", txt.remove_favorite)
+        let (fav_action, fav_label, fav_icon) = if is_fav {
+            ("remove", txt.remove_favorite, STAR_FILLED_ICON_SVG)
         } else {
-            ("add", txt.add_favorite)
+            ("add", txt.add_favorite, STAR_ICON_SVG)
         };
+        let fav_badge = if is_fav { STAR_FILLED_ICON_SVG } else { "" };
         let fav_form = format!(
             "<form method=\"post\" action=\"/actions/favorite\" style=\"margin:0\">\
                <input type=\"hidden\" name=\"node_id\" value=\"{}\"/>\
                <input type=\"hidden\" name=\"action\" value=\"{fav_action}\"/>\
                <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-               <button type=\"submit\" class=\"menu-item\">{STAR_ICON_SVG}<span>{fav_label}</span></button>\
+               <button type=\"submit\" class=\"menu-item\">{fav_icon}<span>{fav_label}</span></button>\
              </form>",
             html_escape(&entry.id)
         );
@@ -930,7 +932,7 @@ fn render_browser_inner(
         table_rows.push_str(&format!(
             "<tr {data_attrs}>\
              <td><input type=\"checkbox\" class=\"row-chk\" onchange=\"syncBulkBar(this)\" aria-label=\"Select\"/></td>\
-             <td><div class=\"name-cell\">{icon} {link}</div></td>\
+             <td><div class=\"name-cell\">{icon} {link} {fav_badge}</div></td>\
              <td class=\"muted nowrap\">{size_str}</td>\
              <td class=\"muted nowrap\">{modified_str}</td>\
              <td><div class=\"row-actions\">{info_btn}{share_btn}{more_menu}</div></td></tr>"
@@ -954,7 +956,7 @@ fn render_browser_inner(
                  {grid_preview}\
                </div>\
                <div class=\"grid-body\">\
-                 <div class=\"grid-title\">{link}</div>\
+                 <div class=\"grid-title\" style=\"display:flex;align-items:center;gap:.35rem\"><span style=\"overflow:hidden;text-overflow:ellipsis\">{link}</span>{fav_badge}</div>\
                  <div class=\"grid-meta\"><span>{size_str}</span><div class=\"row-actions\">{info_btn}{share_btn}{more_menu}</div></div>\
                </div>\
              </div>"
@@ -1263,8 +1265,8 @@ fn render_browser_inner(
          }}\
          function fillBulkInputs(){{\
            var sel = getSelectedCards();\
-           document.getElementById('bulk-paths').value = sel.map(function(e){{ return e.dataset.path; }}).join('\n');\
-           document.getElementById('bulk-ids').value = sel.map(function(e){{ return e.dataset.id; }}).join('\n');\
+           document.getElementById('bulk-paths').value = sel.map(function(e){{ return e.dataset.path; }}).join('\\n');\
+           document.getElementById('bulk-ids').value = sel.map(function(e){{ return e.dataset.id; }}).join('\\n');\
          }}\
          function submitBulk(act){{\
            fillBulkInputs();\
@@ -1324,13 +1326,19 @@ pub fn render_shared_list_html(
     me: &MeInfo,
     spaces: &[SpaceInfo],
     items: &[SharedItem],
+    targets: &ShareTargets,
 ) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
     let mut rows = String::new();
     for item in items {
         let name_esc = html_escape(&item.node.name);
-        let path_esc = html_escape(&item.node.path);
+        let display_path = html_escape(&format_display_path(&item.node.path, spaces));
+        let target_name = html_escape(&resolve_target_name(
+            item.share.target_kind,
+            &item.share.target_id,
+            targets,
+        ));
         let share_url = format!(
             "/shares/{}?path={}",
             urlencoding::encode(&item.node.id),
@@ -1338,11 +1346,10 @@ pub fn render_shared_list_html(
         );
         rows.push_str(&format!(
             "<tr><td><a href=\"{share_url}\">{name_esc}</a></td>\
-             <td class=\"muted\">{path_esc}</td>\
-             <td>{}</td><td>{}</td><td>{}</td>\
+             <td class=\"muted\">{display_path}</td>\
+             <td>{}</td><td>{target_name}</td><td>{}</td>\
              <td><a class=\"chip-action\" href=\"{share_url}\">{}</a></td></tr>",
             item.share.target_kind.as_str(),
-            html_escape(&item.share.target_id),
             item.share.permission.as_str(),
             txt.shares_btn
         ));
@@ -1358,6 +1365,47 @@ pub fn render_shared_list_html(
     shell_page(txt.shares_btn, Some(me), spaces, lang, "shared", &body)
 }
 
+fn resolve_target_name(kind: ShareTargetKind, target_id: &str, targets: &ShareTargets) -> String {
+    match kind {
+        ShareTargetKind::User => targets
+            .users
+            .iter()
+            .find(|u| u.id == target_id)
+            .map(|u| {
+                if u.display_name.trim().is_empty() {
+                    u.username.clone()
+                } else {
+                    u.display_name.clone()
+                }
+            })
+            .unwrap_or_else(|| target_id.to_string()),
+        ShareTargetKind::Group => targets
+            .groups
+            .iter()
+            .find(|g| g.id == target_id)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| target_id.to_string()),
+    }
+}
+
+fn format_display_path(raw_path: &str, spaces: &[SpaceInfo]) -> String {
+    if let Some(sp) = spaces.iter().find(|s| {
+        raw_path == s.root_path || raw_path.starts_with(&format!("{}/", s.root_path))
+    }) {
+        let tail = raw_path
+            .strip_prefix(&sp.root_path)
+            .unwrap_or("")
+            .trim_start_matches('/');
+        if tail.is_empty() {
+            sp.name.clone()
+        } else {
+            format!("{}/{}", sp.name, tail)
+        }
+    } else {
+        raw_path.to_string()
+    }
+}
+
 pub fn render_shares_html(
     me: &MeInfo,
     spaces: &[SpaceInfo],
@@ -1370,9 +1418,11 @@ pub fn render_shares_html(
     let txt = t(lang);
     let nid_esc = html_escape(node_id);
     let path_esc = html_escape(path);
+    let display_path = html_escape(&format_display_path(path, spaces));
     let mut rows = String::new();
     for s in shares {
         let sid_esc = html_escape(&s.id);
+        let target_name = resolve_target_name(s.target_kind, &s.target_id, targets);
         rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" action=\"/actions/unshare\" style=\"margin:0\">\
@@ -1380,7 +1430,7 @@ pub fn render_shares_html(
              <input type=\"hidden\" name=\"share_id\" value=\"{sid_esc}\"/>\
              <input type=\"hidden\" name=\"path\" value=\"{path_esc}\"/>\
              <button type=\"submit\" class=\"btn-danger\">{}</button></form></td></tr>",
-            s.target_kind.as_str(), html_escape(&s.target_id), s.permission.as_str(), txt.remove_btn
+            s.target_kind.as_str(), html_escape(&target_name), s.permission.as_str(), txt.remove_btn
         ));
     }
     let mut target_opts = String::new();
@@ -1392,7 +1442,7 @@ pub fn render_shares_html(
     }
     let body = format!(
         "<p><a class=\"chip-action\" href=\"/\">&larr; {}</a></p>\
-        <h2 style=\"margin-top:.5rem\">{} {path_esc}</h2>\
+        <h2 style=\"margin-top:.5rem\">{} {display_path}</h2>\
         <form method=\"post\" action=\"/actions/share\" class=\"inline-panel\">\
           <input type=\"hidden\" name=\"node_id\" value=\"{nid_esc}\"/>\
           <input type=\"hidden\" name=\"path\" value=\"{path_esc}\"/>\
@@ -1905,14 +1955,18 @@ mod tests {
                 is_dir: true, size: 0, content_type: "httpd/unix-directory".to_string(), etag: "\"2\"".to_string(), mtime: 100,
             },
         ];
-        let html = render_directory_html(&me, &[], "/", &entries, &HashSet::new());
+        let mut favs = HashSet::new();
+        favs.insert("f1".to_string());
+        let html = render_directory_html(&me, &[], "/", &entries, &favs);
         let dir_pos = html.find("z_folder").unwrap();
         let file_pos = html.find("a_file.txt").unwrap();
         assert!(dir_pos < file_pos);
+        assert!(html.contains("#F59F00"));
         assert!(html.contains("sortTable('bytes'"));
         assert!(html.contains("sortTable('mtime'"));
         assert!(html.contains("setViewMode('grid')"));
         assert!(html.contains("ctx-menu"));
+        assert!(html.contains(".join('\\n')"));
     }
 
     #[test]
@@ -1936,5 +1990,35 @@ mod tests {
         }];
         let html = render_directory_html(&me, &spaces, "/spaces/sp-uuid-123/bilder", &[], &HashSet::new());
         assert!(html.contains("Marketing</a> / bilder"));
+    }
+
+    #[test]
+    fn shared_list_resolves_target_names_instead_of_ids() {
+        let targets = ShareTargets {
+            users: vec![UserAccount {
+                id: "u-uuid-1".to_string(),
+                username: "alice".to_string(),
+                display_name: "Alice Roaster".to_string(),
+                email: "alice@local".to_string(),
+                role: mokkabarista_core::model::UserRole::User,
+                active: true,
+                lang: "de".to_string(),
+                created_at: 1,
+            }],
+            groups: vec![GroupInfo {
+                id: "g-uuid-1".to_string(),
+                name: "Baristas".to_string(),
+                members: vec!["u-uuid-1".to_string()],
+                created_at: 1,
+            }],
+        };
+        assert_eq!(
+            resolve_target_name(ShareTargetKind::User, "u-uuid-1", &targets),
+            "Alice Roaster"
+        );
+        assert_eq!(
+            resolve_target_name(ShareTargetKind::Group, "g-uuid-1", &targets),
+            "Baristas"
+        );
     }
 }

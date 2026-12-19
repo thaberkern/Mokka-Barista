@@ -5,6 +5,8 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 
 ## [Unreleased]
 ### Added
+- Linux-Server-Betriebsskripte in `scripts/`: `install.sh` (Erstinstallation inkl. `.env`-Generierung), `update.sh` (Git-Pull, Image-Pull, Rebuild & Restart), `backup.sh` (konsistentes Volume- & `.env`-Backup als `.tar.gz`) und `restore.sh` (Wiederherstellung aus Backup-Archiv).
+### Added
 - **Tests & Ops**: Erweiterte WebDAV-/OCS-Kompatibilitätstests in `crates/boiler/tests/webdav_tus.rs` sowie End-to-End-Smoke-Test-Skript `scripts/smoke_compose.sh` für den `docker compose`-Stack.
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
@@ -34,6 +36,10 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Added
 - **Mehrfachauswahl per Checkboxen** (`#select-all`, `.row-chk` in Listen- & Rasteransicht) mit **Bulk-Aktionsleiste** (`POST /actions/bulk`) für **Löschen**, **Verschieben**, **Kopieren** und **Zu Favoriten hinzufügen**.
 - **Ordner- & Space-Auswahl-Dropdown** beim einzelnen und Bulk-Verschieben/Kopieren (`Personal /`, alle `Spaces` mit Namen sowie Unterordner des aktuellen Verzeichnisses).
+- **Gelb gefülltes Stern-Icon (`#F59F00`)** direkt neben als Favorit markierten Dateien/Ordnern sowie im Kontext-Menü.
+### Fixed
+- Escaping von `.join('\\n')` in `fillBulkInputs()` korrigiert, sodass das gesamte Browser-Script (inkl. `setViewMode('grid')`) fehlerfrei ausgeführt wird.
+- Freigabe-Ansichten (`/shared` und `/shares/{node_id}`) zeigen jetzt Klarnamen (Anzeigename/Benutzername bzw. Gruppenname) sowie Space-Namen im Pfad statt interner UUIDs.
 
 ## [mokkabarista-boiler] - 0.5.4 (2026-12-15)
 ### Added
