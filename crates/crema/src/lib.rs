@@ -95,7 +95,7 @@ pub struct SharedItem {
 }
 
 fn default_space_color() -> String {
-    "#143642".to_string()
+    "#3EE6B0".to_string()
 }
 
 fn default_lang() -> String {
@@ -249,6 +249,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.svg", get(favicon_svg))
         .route("/favicon.ico", get(favicon_svg))
         .route("/logo.svg", get(favicon_svg))
+        .route("/assets/fonts/geist-latin.woff2", get(font_geist))
+        .route("/assets/fonts/geist-mono-latin.woff2", get(font_geist_mono))
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(browse_root))
@@ -298,6 +300,28 @@ pub fn build_router(state: AppState) -> Router {
 
 async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, "ok")
+}
+
+const GEIST_WOFF2: &[u8] = include_bytes!("../assets/fonts/geist-latin.woff2");
+const GEIST_MONO_WOFF2: &[u8] = include_bytes!("../assets/fonts/geist-mono-latin.woff2");
+
+fn font_response(bytes: &'static [u8]) -> Response {
+    let mut res = (StatusCode::OK, bytes).into_response();
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("font/woff2"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    res
+}
+
+async fn font_geist() -> Response {
+    font_response(GEIST_WOFF2)
+}
+
+async fn font_geist_mono() -> Response {
+    font_response(GEIST_MONO_WOFF2)
 }
 
 async fn favicon_svg() -> impl IntoResponse {

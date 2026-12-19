@@ -11,6 +11,16 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-crema] - 0.13.0 (2026-12-19)
+### Changed
+- **Neues Design „Harbor Mint“** (übernommen aus StockHarbor): semantische Farb-Tokens für Hell/Dunkel (Mint-Akzent `#3EE6B0`, Marineblau `#0B2545`), Karten mit dezentem Schatten, Mint-Primärbuttons mit dunkler Schrift, überarbeitete Tabellen-, Menü-, Modal- und Formularstile. Die bisherigen `--oc-*`-Variablen bleiben als Aliase erhalten.
+- **App-Layout mit marineblauer Seitenleiste** über die volle Höhe (Logo, Navigation mit Mint-Hervorhebung, Spaces, Admin, Abmelden und Version unten); Suche, Details-Umschalter und Avatar in einer schlanken Leiste über dem Inhalt. Die dunkle Kopfleiste und der abgerundete Workspace-Rahmen entfallen.
+- **Mobil**: Die Seitenleiste wird unter 860 px zur Kopfzeile mit Menü-Button; in der Dateiliste werden auf schmalen Bildschirmen die Spalten „Geändert“ bzw. „Größe“ ausgeblendet, das Details-Panel öffnet als Bottom-Sheet.
+- **Anmeldeseite** ohne Kopfleiste und Suche: Logo, zentrierte Karte und Sprachauswahl (EN/DE).
+- Logo als marineblaue Kachel mit Mint-Dampf (funktioniert jetzt auch als Favicon auf hellem Hintergrund); Standardfarbe neuer Spaces ist Mint.
+### Added
+- Schriften **Geist** und **Geist Mono** (Latin-Subset, OFL-1.1) lokal eingebettet und unter `/assets/fonts/*.woff2` ausgeliefert (`crates/crema/assets/fonts/`), ohne externe Font-CDNs.
+
 ## [mokkabarista-ristretto] - 0.2.1 (2026-12-14)
 ### Added
 - `.pdf` in `is_supported_image_path` für `imagor`-Thumbnailing freigeschaltet.
