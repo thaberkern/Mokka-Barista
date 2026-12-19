@@ -1,0 +1,46 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+@AGENTS.md
+
+The rules in `AGENTS.md` (imported above) apply: crate boundaries, per-crate SemVer + `CHANGELOG.md` entry on every version bump, OpenCloud protocol compatibility. `ARCHITECTURE.md` (ADRs), `PLAN.md` (roadmap) and `CHANGELOG.md` are written in **German** — keep new entries there in German and follow the existing Keep-a-Changelog style (`## [mokkabarista-<crate>] - <version> (<date>)`).
+
+## Commands
+
+`cargo` is not installed on the host (`which cargo` fails). Run Cargo through Docker (Rust 2024 edition, `rust:1-bookworm`):
+
+```bash
+docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm cargo test --workspace
+docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm cargo test -p mokkabarista-boiler
+docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm cargo test -p mokkabarista-boiler --test webdav_tus <test_name>
+docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm cargo clippy --workspace --all-targets
+```
+
+Stack: `docker compose up --build`, validate with `docker compose config --quiet`, smoke-test a running stack with `./scripts/smoke_compose.sh`. Web UI on `:3000`, boiler on `:8080`, Collabora on `:9980`; default login `admin`/`admin`.
+
+## Architecture
+
+### Service topology and data flow
+
+- **`boiler` is the only stateful source of truth.** It owns the SQLite DB and blob storage under `DATA_DIR` (`storage.rs` holds the full schema — nodes, users, groups, group_members, shares, spaces, favorites, tus_uploads, wopi_locks). Schema migrations are ad-hoc `ALTER TABLE ... ADD COLUMN` calls in `Storage::open` whose errors are ignored; add new columns the same way.
+- **`crema` has no storage of its own.** It is a server-rendered UI (HTML/CSS/JS built as Rust strings in `ui.rs`, translations in `i18n.rs` for `en`/`de`) that talks to `boiler` over HTTP: WebDAV `PROPFIND` (parsed in `dav_client.rs`) for listings and the `/api/*` JSON endpoints for everything else. Login stores the user's Basic-auth credentials base64-encoded in the `mokka_auth` cookie and forwards them as `Authorization: Basic` on every boiler call.
+- **Events flow one way, boiler → workers.** `boiler::events::EventDispatcher` fire-and-forget POSTs `mokkabarista_core::events::JobEvent` JSON to `{RISTRETTO_URL,CUPPING_URL}/events`. On startup boiler re-emits `FileUpserted` for every file so the search index/thumb cache rebuild. Any storage mutation that should be searchable/thumbnailed must emit an event.
+- **`cupping` and `ristretto` do not enforce per-user access.** They fetch content from boiler with the service token (`BOILER_AUTH_TOKEN`) and serve whatever is asked. Authorization happens in `crema` *before* proxying: `GET /api/access/{node_id}` for thumbnails and `POST /api/access/filter` to filter search hits. Keep this in mind when adding new endpoints that expose worker data.
+- **`ristretto` → `imagor`:** ristretto builds HMAC-signed imagor URLs (`signer.rs`, `IMAGOR_SECRET`) that point back at its own `/internal/source` (`RISTRETTO_SELF_URL`), which streams the file from boiler; results are cached on disk keyed by node id + size + format + etag.
+- **WOPI/Collabora:** `crema` requests a session via `POST /api/wopi/session/{file_id}`; boiler issues a short-lived HMAC token (`WOPI_SECRET`) and serves `/wopi/files/*`, which bypass the normal auth middleware and validate the `access_token` themselves.
+
+### boiler auth model
+
+`auth::require_auth` (axum middleware over the whole router) accepts, in order: the static `Bearer AUTH_TOKEN` (service-to-service, maps to the `admin` user), Basic auth against the `users` table (Argon2id), or the env `AUTH_USER`/`AUTH_PASS` fallback. Handlers read the resulting `AuthContext` from request extensions and must call `Storage::check_node_access` for permission checks. Exempt paths: `/healthz`, `/status.php`, `/wopi/*`.
+
+### Paths and Spaces
+
+All nodes live in one path namespace. Personal files are at the root; Spaces are nodes under `/spaces/{space_id}` (hidden from the personal listing in crema). WebDAV is mounted at both `/dav/...` and the OpenCloud path `/remote.php/dav/files/{user}/...`; chunked OpenCloud v1 uploads go to `/remote.php/dav/uploads/...`, TUS to `/tus`. `storage::normalize_path` is the gatekeeper for path validation.
+
+### Testing conventions
+
+Integration tests live in `crates/*/tests/` and run without network or Docker:
+- Each test builds its own `Config` literal with a fresh `std::env::temp_dir()/<uuid>` data dir. **Adding a field to `boiler::config::Config` requires updating these literals** in `boiler/tests`, `drip/tests` and anywhere else `Config { ... }` is constructed.
+- boiler/crema/cupping/ristretto tests drive the router in-process via `tower::ServiceExt::oneshot`. Use `EventDispatcher::new(None, None).with_test_sink(tx)` to assert on emitted `JobEvent`s.
+- `drip` tests start a real boiler (`mokkabarista-boiler` is a dev-dependency) on `127.0.0.1:0` and run `sync_once` against it.
