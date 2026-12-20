@@ -1213,3 +1213,129 @@ async fn webdav_paths_are_percent_decoded_and_hrefs_encoded() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn wopi_session_checks_access_and_carries_the_real_user() {
+    let (app, dir, _rx) = test_app();
+    let admin_auth = basic_auth();
+    let send = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let json_of = |res: axum::response::Response| async move {
+        serde_json::from_slice::<serde_json::Value>(&res.into_body().collect().await.unwrap().to_bytes())
+            .unwrap()
+    };
+    let create_user = |name: &'static str, display: &'static str| {
+        Request::post("/api/admin/users")
+            .header(header::AUTHORIZATION, basic_auth())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"username":"{name}","password":"pw-{name}","display_name":"{display}","role":"user"}}"#
+            )))
+            .unwrap()
+    };
+    let auth_of = |name: &str| format!("Basic {}", STANDARD.encode(format!("{name}:pw-{name}")));
+    let session = |file_id: &str, auth: &str| {
+        Request::post(format!("/api/wopi/session/{file_id}?origin=http%3A%2F%2Flocalhost%3A3001"))
+            .header(header::AUTHORIZATION, auth)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let res = send(create_user("bob", "Bob Barista")).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let bob_id = json_of(res).await["id"].as_str().unwrap().to_string();
+    let res = send(create_user("eve", "Eve")).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Admin owns the document.
+    let res = send(
+        Request::put("/dav/plan.odt")
+            .header(header::AUTHORIZATION, &admin_auth)
+            .body(Body::from("odt"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let file_id = res.headers()["oc-fileid"].to_str().unwrap().to_string();
+
+    // Without any share, other users get no session.
+    let res = send(session(&file_id, &auth_of("bob"))).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Read-only share for bob: session works, but read-only, as Bob.
+    let res = send(
+        Request::post(format!("/api/shares/{file_id}"))
+            .header(header::AUTHORIZATION, &admin_auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"target_kind":"user","target_id":"{bob_id}","permission":"read"}}"#
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert!(res.status().is_success(), "{}", res.status());
+    let res = send(session(&file_id, &auth_of("bob"))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let sess = json_of(res).await;
+    let token = sess["access_token"].as_str().unwrap().to_string();
+    assert!(sess["action_url"].as_str().unwrap().contains("closebutton=1"));
+
+    let res = send(
+        Request::get(format!("/wopi/files/{file_id}?access_token={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let info = json_of(res).await;
+    assert_eq!(info["UserId"], bob_id.as_str());
+    assert_eq!(info["UserFriendlyName"], "Bob Barista");
+    assert_eq!(info["UserCanWrite"], false);
+    assert_eq!(info["PostMessageOrigin"], "http://localhost:3001");
+    assert_eq!(info["ClosePostMessage"], true);
+
+    // A read-only token can read the file but neither save nor lock it.
+    let res = send(
+        Request::get(format!("/wopi/files/{file_id}/contents?access_token={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        Request::post(format!("/wopi/files/{file_id}/contents?access_token={token}"))
+            .header("X-WOPI-Override", "PUT")
+            .body(Body::from("overwritten"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = send(
+        Request::post(format!("/wopi/files/{file_id}?access_token={token}"))
+            .header("X-WOPI-Override", "LOCK")
+            .header("X-WOPI-Lock", "bob-lock")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // The owner (admin) still gets a writable session.
+    let res = send(session(&file_id, &admin_auth)).await;
+    let token = json_of(res).await["access_token"].as_str().unwrap().to_string();
+    let res = send(
+        Request::get(format!("/wopi/files/{file_id}?access_token={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(json_of(res).await["UserCanWrite"], true);
+
+    // Eve has no share at all.
+    let res = send(session(&file_id, &auth_of("eve"))).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1962,39 +1962,79 @@ pub fn render_admin_html(
     shell_page(txt.admin_title, Some(me), spaces, lang, "admin", &body)
 }
 
-pub fn render_collabora_html(
-    me: &MeInfo,
-    spaces: &[SpaceInfo],
-    node_id: &str,
-    path: &str,
-    sess: &WopiSessionResponse,
-) -> String {
+/// Full-screen office editor: Collabora fills the whole window, its own
+/// close button (`UI_Close` via postMessage) returns to the folder.
+pub fn render_collabora_html(me: &MeInfo, path: &str, sess: &WopiSessionResponse) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
-    let path_esc = html_escape(path);
-    let nid_esc = html_escape(node_id);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name_esc = html_escape(name);
+    let parent = match path.trim_end_matches('/').rfind('/') {
+        Some(0) | None => "/".to_string(),
+        Some(i) => path[..i].to_string(),
+    };
+    let back_href = html_escape(&browse_href(&parent));
     let action_esc = html_escape(&sess.action_url);
     let token_esc = html_escape(&sess.access_token);
-    let body = format!(
-        "<div style=\"display:flex;align-items:flex-start;gap:1rem\">\
-        <div style=\"flex:1;min-width:0\">\
-        <div class=\"action-bar\"><div><a class=\"chip-action\" href=\"/\">&larr; {}</a> &nbsp; {} <strong>{path_esc}</strong></div></div>\
+    format!(
+        "<!doctype html><html lang=\"{lang_attr}\">\
+        <head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+        <meta name=\"theme-color\" content=\"#0B2545\">\
+        <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"32x32\"/>\
+        <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\"/>\
+        <title>{name_esc} — Mokka Barista</title><style>{THEME_CSS}\
+        html, body {{ height: 100%; margin: 0; overflow: hidden; background: var(--background); }}\
+        #collabora-frame {{ position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--background); }}\
+        .editor-loading {{ position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; background: var(--background); color: var(--muted); z-index: 2; transition: opacity .25s; }}\
+        .editor-loading.done {{ opacity: 0; pointer-events: none; }}\
+        .editor-loading .brand-mark {{ width: 44px; height: 44px; }}\
+        .editor-loading .file {{ color: var(--foreground); font-weight: 600; }}\
+        .editor-spinner {{ width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--border); border-top-color: var(--accent); animation: spin .8s linear infinite; }}\
+        @keyframes spin {{ to {{ transform: rotate(360deg); }} }}\
+        </style>\
+        <script>(function(){{var p=localStorage.getItem('mokka_theme_pref')||'auto';var d=p==='dark'||(p==='auto'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-mode',d?'dark':'light');}})();</script>\
+        </head><body>\
+        <div class=\"editor-loading\" id=\"editor-loading\">\
+          <div class=\"brand-mark\">{LOGO_SVG}</div>\
+          <div class=\"file\">{name_esc}</div>\
+          <div class=\"editor-spinner\" aria-hidden=\"true\"></div>\
+          <a class=\"btn-outline\" href=\"{back_href}\">&larr; {back}</a>\
+        </div>\
         <form id=\"wopi-form\" method=\"post\" action=\"{action_esc}\" target=\"collabora-frame\">\
           <input type=\"hidden\" name=\"access_token\" value=\"{token_esc}\"/>\
-          <input type=\"hidden\" name=\"access_token_ttl\" value=\"{}\"/>\
+          <input type=\"hidden\" name=\"access_token_ttl\" value=\"{ttl}\"/>\
         </form>\
-        <iframe name=\"collabora-frame\" allowfullscreen></iframe>\
-        </div>\
-        <aside id=\"details-panel\" class=\"details-panel\">\
-          <div class=\"details-head\"><span>{}</span><button type=\"button\" class=\"icon-btn\" onclick=\"toggleDetails(false)\" aria-label=\"Close\">&times;</button></div>\
-          <div style=\"font-weight:600;word-break:break-word\">{path_esc}</div>\
-          <div class=\"meta-grid\"><span class=\"meta-k\">ID</span><span class=\"meta-v\">{nid_esc}</span></div>\
-        </aside>\
-        </div>\
-        <script>document.getElementById('wopi-form').submit();(function(){{var p=document.getElementById('details-panel');if(p&&localStorage.getItem('mokka_details_open')==='1')p.classList.add('open');}})();</script>",
-        txt.back_btn, txt.editing_label, sess.access_token_ttl, txt.details_title
-    );
-    shell_page("Collabora", Some(me), spaces, lang, "files", &body)
+        <iframe id=\"collabora-frame\" name=\"collabora-frame\" title=\"{name_esc}\" allow=\"clipboard-read *; clipboard-write *; fullscreen\" allowfullscreen></iframe>\
+        <script>(function(){{\
+          var form = document.getElementById('wopi-form');\
+          var frame = document.getElementById('collabora-frame');\
+          var loading = document.getElementById('editor-loading');\
+          var backHref = {back_js};\
+          var editorOrigin = new URL(form.action).origin;\
+          var loaded = false;\
+          frame.addEventListener('load', function(){{ if (!loaded) return; setTimeout(function(){{ loading.classList.add('done'); }}, 400); }});\
+          window.addEventListener('message', function(e){{\
+            if (e.origin !== editorOrigin) return;\
+            var msg; try {{ msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; }} catch (_) {{ return; }}\
+            if (!msg || !msg.MessageId) return;\
+            if (msg.MessageId === 'App_LoadingStatus' && msg.Values && msg.Values.Status === 'Frame_Ready') {{\
+              frame.contentWindow.postMessage(JSON.stringify({{ MessageId: 'Host_PostmessageReady', SendTime: Date.now(), Values: {{}} }}), editorOrigin);\
+            }}\
+            if (msg.MessageId === 'App_LoadingStatus' && msg.Values && msg.Values.Status === 'Document_Loaded') loading.classList.add('done');\
+            if (msg.MessageId === 'UI_Close') window.location.href = backHref;\
+          }});\
+          loaded = true;\
+          form.submit();\
+        }})();</script>\
+        </body></html>",
+        lang_attr = txt.html_lang,
+        back = html_escape(txt.back_btn),
+        ttl = sess.access_token_ttl,
+        // JSON inside <script>: escape '<' so a path can't close the tag.
+        back_js = serde_json::to_string(&browse_href(&parent))
+            .unwrap_or_else(|_| "\"/\"".to_string())
+            .replace('<', "\\u003c"),
+    )
 }
 
 pub fn render_preview_html(me: &MeInfo, spaces: &[SpaceInfo], entry: &DavEntry) -> String {

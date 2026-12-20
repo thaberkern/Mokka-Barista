@@ -1130,9 +1130,10 @@ async fn collabora_edit_page(
         return Redirect::to("/login").into_response();
     };
     let url = format!(
-        "{}/api/wopi/session/{}",
+        "{}/api/wopi/session/{}?origin={}",
         state.config.boiler_url.trim_end_matches('/'),
-        urlencoding::encode(&node_id)
+        urlencoding::encode(&node_id),
+        urlencoding::encode(&request_origin(&headers_map))
     );
     let resp = match state
         .client
@@ -1154,8 +1155,25 @@ async fn collabora_edit_page(
     let Ok(sess) = resp.json::<WopiSessionResponse>().await else {
         return (StatusCode::BAD_GATEWAY, "invalid wopi session").into_response();
     };
-    let spaces = fetch_spaces(&state, &auth_hdr).await;
-    Html(ui::render_collabora_html(&me, &spaces, &node_id, &q.path, &sess)).into_response()
+    Html(ui::render_collabora_html(&me, &q.path, &sess)).into_response()
+}
+
+/// Origin (`scheme://host`) of this page as the browser sees it. Collabora
+/// only sends postMessage events (e.g. its close button) to this origin.
+fn request_origin(headers_map: &HeaderMap) -> String {
+    let host = headers_map
+        .get("x-forwarded-host")
+        .or_else(|| headers_map.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(|h| h.split(',').next().unwrap_or("").trim().to_string())
+        .unwrap_or_default();
+    let proto = headers_map
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|p| p.split(',').next().unwrap_or("").trim().to_ascii_lowercase())
+        .filter(|p| p == "https" || p == "http")
+        .unwrap_or_else(|| "http".to_string());
+    format!("{proto}://{host}")
 }
 
 async fn preview_page(

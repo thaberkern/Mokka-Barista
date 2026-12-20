@@ -11,6 +11,24 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-crema] - 0.17.0 (2026-12-20)
+### Changed
+- **Office-Editor im Vollbild**: Collabora füllt beim Öffnen einer Office-Datei das ganze Browserfenster, ohne Seitenleiste, Suchleiste und Rahmen. Zurück in den Ordner geht es über den Schließen-Knopf (×) in der Collabora-Leiste (`UI_Close` per `postMessage`). Während Collabora lädt, zeigt die Seite Dateiname, Ladeanzeige und einen Zurück-Link.
+- `crema` übergibt beim Anlegen der WOPI-Sitzung den eigenen Ursprung (`scheme://host`, berücksichtigt `X-Forwarded-Proto`/`X-Forwarded-Host`).
+
+## [mokkabarista-boiler] - 0.8.0 (2026-12-20)
+### Security
+- **WOPI-Sitzungen prüfen den Zugriff**: `POST /api/wopi/session/{id}` gab bisher jedem angemeldeten Benutzer ein WOPI-Token für jede Datei-ID, also Lese- und Schreibzugriff auf fremde Dateien. Jetzt gelten dieselben Regeln wie bei WebDAV (`check_node_access`): Ohne Leserecht gibt es `403`.
+- **Schreibrecht wird durchgesetzt**: Das Token enthält signiert, ob der Benutzer schreiben darf. `CheckFileInfo` meldet `UserCanWrite` entsprechend (bei Freigabe mit Leserecht öffnet Collabora schreibgeschützt), `PutFile` und Sperr-Operationen außer `GET_LOCK` liefern ohne Schreibrecht `403`.
+### Fixed
+- In Collabora arbeitete jeder Benutzer als „admin“. `UserId` ist jetzt die echte Benutzer-ID, `UserFriendlyName` der Anzeigename (sonst der Benutzername).
+### Added
+- `POST /api/wopi/session/{id}?origin=…`: Ursprung der einbettenden Seite. Er wird signiert im WOPI-Token gespeichert und in `CheckFileInfo` als `PostMessageOrigin` mit `ClosePostMessage: true` zurückgegeben; die Editor-URL erhält `closebutton=1`. Akzeptiert werden nur reine `http(s)://host[:port]`-Ursprünge.
+
+## [mokkabarista-core] - 0.6.0 (2026-12-20)
+### Added
+- `CheckFileInfoResponse` um `PostMessageOrigin` und `ClosePostMessage` erweitert.
+
 ## [mokkabarista-core] - 0.5.0 (2026-12-20)
 ### Added
 - `wopi::office_mime_type` kennt jetzt auch OpenDocument-Zeichnungen (`odg`).

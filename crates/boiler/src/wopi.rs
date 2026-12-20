@@ -18,7 +18,7 @@ use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::{AppState, webdav::map_storage_error};
+use crate::{AppState, auth::AuthContext, webdav::map_storage_error};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -32,15 +32,57 @@ pub struct WopiClaims {
     pub sub: String,
     pub file_id: String,
     pub exp: i64,
+    /// Display name shown to other editors in Collabora.
+    #[serde(default)]
+    pub name: String,
+    /// Whether the user may save, lock or rename the file.
+    #[serde(default)]
+    pub can_write: bool,
+    /// Origin of the page that embeds Collabora (for postMessage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
-pub fn mint_wopi_token(secret: &str, user_id: &str, file_id: &str, ttl_secs: i64) -> (String, i64) {
+#[derive(Debug, Default, Deserialize)]
+pub struct WopiSessionQuery {
+    /// Origin (`scheme://host[:port]`) of the page embedding the editor.
+    pub origin: Option<String>,
+}
+
+/// Accepts only a bare `http(s)://host[:port]` origin.
+pub fn valid_origin(origin: &str) -> bool {
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    match rest {
+        Some(host) => {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        }
+        None => false,
+    }
+}
+
+/// What a WOPI token grants: who edits, and whether they may write.
+pub struct WopiGrant<'a> {
+    pub user_id: &'a str,
+    pub display_name: &'a str,
+    pub can_write: bool,
+    pub origin: Option<&'a str>,
+}
+
+pub fn mint_wopi_token(secret: &str, grant: &WopiGrant<'_>, file_id: &str, ttl_secs: i64) -> (String, i64) {
     let now = now_unix();
     let exp = now + ttl_secs;
     let claims = WopiClaims {
-        sub: user_id.to_string(),
+        sub: grant.user_id.to_string(),
         file_id: file_id.to_string(),
         exp,
+        name: grant.display_name.to_string(),
+        can_write: grant.can_write,
+        origin: grant.origin.map(str::to_string),
     };
     let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
@@ -139,12 +181,38 @@ pub fn parse_discovery_urlsrc(xml: &str, ext: &str) -> Option<String> {
 
 pub async fn create_wopi_session(
     State(state): State<AppState>,
+    auth: Option<axum::Extension<AuthContext>>,
     Path(file_id): Path<String>,
+    Query(q): Query<WopiSessionQuery>,
 ) -> Response {
+    let Some(axum::Extension(auth)) = auth else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let origin = q.origin.as_deref().filter(|o| valid_origin(o));
     let node = match state.storage.get_node_by_id(&file_id) {
         Ok(n) => n,
         Err(e) => return map_storage_error(e),
     };
+    // Same rules as WebDAV: owner, admin, or a user/group share.
+    let can_read = state
+        .storage
+        .check_node_access(&node.id, &auth.user_id, auth.role, false)
+        .unwrap_or(false);
+    if !can_read {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
+    let can_write = state
+        .storage
+        .check_node_access(&node.id, &auth.user_id, auth.role, true)
+        .unwrap_or(false);
+    let display_name = state
+        .storage
+        .list_users()
+        .ok()
+        .and_then(|users| users.into_iter().find(|u| u.id == auth.user_id))
+        .map(|u| u.display_name)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| auth.username.clone());
     if !is_supported_office_file(&node.path) {
         return (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -183,10 +251,19 @@ pub async fn create_wopi_session(
         file_id
     );
     action_url = append_wopi_src(&action_url, &wopi_src);
+    if origin.is_some() {
+        // Show Collabora's own close button; the host page handles `UI_Close`.
+        action_url.push_str("&closebutton=1");
+    }
 
     let (access_token, access_token_ttl) = mint_wopi_token(
         &state.config.wopi_secret,
-        &state.config.auth_user,
+        &WopiGrant {
+            user_id: &auth.user_id,
+            display_name: &display_name,
+            can_write,
+            origin,
+        },
         &file_id,
         3600,
     );
@@ -219,13 +296,15 @@ pub async fn check_file_info(
         BaseFileName: node.name,
         OwnerId: state.config.auth_user.clone(),
         Size: node.size,
-        UserId: claims.sub.clone(),
-        UserFriendlyName: claims.sub,
+        UserFriendlyName: if claims.name.is_empty() { claims.sub.clone() } else { claims.name },
+        UserId: claims.sub,
         Version: node.etag,
-        UserCanWrite: true,
+        UserCanWrite: claims.can_write,
         SupportsLocks: true,
         SupportsGetLock: true,
         SupportsUpdate: true,
+        ClosePostMessage: claims.origin.is_some(),
+        PostMessageOrigin: claims.origin,
     })
     .into_response()
 }
@@ -264,8 +343,10 @@ pub async fn put_file(
     req_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(code) = authenticate_wopi(&state, &file_id, &q, &req_headers) {
-        return (code, "Invalid WOPI access_token").into_response();
+    match authenticate_wopi(&state, &file_id, &q, &req_headers) {
+        Ok(claims) if claims.can_write => {}
+        Ok(_) => return (StatusCode::FORBIDDEN, "No write permission").into_response(),
+        Err(code) => return (code, "Invalid WOPI access_token").into_response(),
     }
 
     let current_lock = match state.storage.get_wopi_lock(&file_id) {
@@ -308,9 +389,10 @@ pub async fn file_lock_op(
     Query(q): Query<WopiTokenQuery>,
     req_headers: HeaderMap,
 ) -> Response {
-    if let Err(code) = authenticate_wopi(&state, &file_id, &q, &req_headers) {
-        return (code, "Invalid WOPI access_token").into_response();
-    }
+    let claims = match authenticate_wopi(&state, &file_id, &q, &req_headers) {
+        Ok(c) => c,
+        Err(code) => return (code, "Invalid WOPI access_token").into_response(),
+    };
     if let Err(e) = state.storage.get_node_by_id(&file_id) {
         return map_storage_error(e);
     }
@@ -322,6 +404,10 @@ pub async fn file_lock_op(
     else {
         return (StatusCode::NOT_IMPLEMENTED, "Unsupported X-WOPI-Override").into_response();
     };
+    // Reading the lock is fine for viewers; taking or changing it is a write.
+    if override_hdr != WopiOverride::GetLock && !claims.can_write {
+        return (StatusCode::FORBIDDEN, "No write permission").into_response();
+    }
 
     let lock_id = req_headers
         .get(wopi_headers::X_WOPI_LOCK)
@@ -424,6 +510,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_bare_http_origins_are_accepted() {
+        assert!(valid_origin("http://localhost:3001"));
+        assert!(valid_origin("https://files.example.com"));
+        assert!(!valid_origin("javascript:alert(1)"));
+        assert!(!valid_origin("http://evil.test/path"));
+        assert!(!valid_origin("http://a\" onload=\"x"));
+        assert!(!valid_origin("http://"));
+    }
+
+    #[test]
     fn wopi_src_is_appended_and_placeholders_removed() {
         assert_eq!(
             append_wopi_src("http://localhost:9980/browser/abc/cool.html?", "http://boiler:8080/wopi/files/f1"),
@@ -451,7 +547,12 @@ mod tests {
 
     #[test]
     fn wopi_token_binds_to_file_id() {
-        let (tok, _) = mint_wopi_token("secret", "admin", "file-1", 60);
+        let (tok, _) = mint_wopi_token(
+            "secret",
+            &WopiGrant { user_id: "admin", display_name: "Admin", can_write: true, origin: None },
+            "file-1",
+            60,
+        );
         assert!(verify_wopi_token("secret", &tok, "file-1").is_ok());
         assert_eq!(
             verify_wopi_token("secret", &tok, "file-2").unwrap_err(),

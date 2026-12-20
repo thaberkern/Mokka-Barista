@@ -43,6 +43,13 @@ pub struct CheckFileInfoResponse {
     pub SupportsLocks: bool,
     pub SupportsGetLock: bool,
     pub SupportsUpdate: bool,
+    /// Origin of the page embedding the editor; Collabora only sends
+    /// postMessage events (e.g. `UI_Close`) to this origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub PostMessageOrigin: Option<String>,
+    /// Show a close button in the editor that sends `UI_Close` to the host page.
+    #[serde(default)]
+    pub ClosePostMessage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -105,9 +105,11 @@ async fn start_mock_backends() -> (String, String, String) {
         )
         .route(
             "/api/wopi/session/{id}",
-            post(|| async {
+            post(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                // Echo the page origin so the test can check crema sends it.
+                let origin = q.get("origin").cloned().unwrap_or_default();
                 axum::Json(json!({
-                    "action_url": "http://collabora:9980/browser/dist/cool.html",
+                    "action_url": format!("http://collabora:9980/browser/dist/cool.html?origin_seen={origin}"),
                     "access_token": "wopi-tok-123",
                     "access_token_ttl": 3600000
                 }))
@@ -289,8 +291,10 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
     let res = app
         .clone()
         .oneshot(
-            Request::get("/edit/n-odt?path=/spec.odt")
+            Request::get("/edit/n-odt?path=/Team/spec.odt")
                 .header(header::COOKIE, &cookie)
+                .header(header::HOST, "files.example.test:3001")
+                .header("x-forwarded-proto", "https")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -303,6 +307,11 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
     .unwrap();
     assert!(html.contains("collabora-frame"));
     assert!(html.contains("wopi-tok-123"));
+    // Full screen: no app sidebar, Collabora's close button returns to the folder.
+    assert!(!html.contains("class=\"side\""));
+    assert!(html.contains("origin_seen=https://files.example.test:3001"));
+    assert!(html.contains("'UI_Close'"));
+    assert!(html.contains("var backHref = \"/browse/Team\""), "{html}");
 
     // Thumbnail proxy
     let res = app
