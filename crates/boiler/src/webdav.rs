@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use mokkabarista_core::{
+    dav_path,
     events::JobEvent,
     model::{NodeKind, NodeMetadata},
     protocol::headers,
@@ -19,7 +20,11 @@ pub async fn handle_dav(State(state): State<AppState>, req: Request<axum::body::
     let req_headers = req.headers().clone();
     let auth_ctx = req.extensions().get::<AuthContext>().cloned();
 
-    let (mount_prefix, rel_path) = split_dav_mount(&uri_path);
+    let (mount_prefix, raw_rel_path) = split_dav_mount(&uri_path);
+    let rel_path = match dav_path::decode_path(&raw_rel_path) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
 
     match method.as_str() {
         "OPTIONS" => {
@@ -119,7 +124,9 @@ pub async fn handle_oc_uploads(
                 return (StatusCode::BAD_REQUEST, "Missing Destination header").into_response();
             };
             let mount_prefix = format!("/remote.php/dav/files/{user}");
-            let target_path = parse_destination(raw_dest, &mount_prefix);
+            let Some(target_path) = parse_destination(raw_dest, &mount_prefix) else {
+                return (StatusCode::BAD_REQUEST, "Invalid Destination header").into_response();
+            };
             let mtime = parse_oc_mtime(&req_headers);
             let content_type = req_headers
                 .get(header::CONTENT_TYPE)
@@ -466,7 +473,9 @@ fn handle_move_or_copy(
         return (StatusCode::BAD_REQUEST, "Missing Destination header").into_response();
     };
 
-    let dest_rel = parse_destination(raw_dest, mount_prefix);
+    let Some(dest_rel) = parse_destination(raw_dest, mount_prefix) else {
+        return (StatusCode::BAD_REQUEST, "Invalid Destination header").into_response();
+    };
     let overwrite = req_headers
         .get(headers::OVERWRITE)
         .and_then(|v| v.to_str().ok())
@@ -606,7 +615,10 @@ fn split_dav_mount(uri_path: &str) -> (String, String) {
     ("/dav".to_string(), uri_path.to_string())
 }
 
-fn parse_destination(raw_dest: &str, mount_prefix: &str) -> String {
+/// Extracts the decoded mount-relative path from a `Destination` header
+/// (absolute URL or absolute path, percent-encoded). `None` if it does not
+/// decode to a valid path.
+fn parse_destination(raw_dest: &str, mount_prefix: &str) -> Option<String> {
     let path_part = if let Some(idx) = raw_dest.find("://") {
         let after_scheme = &raw_dest[idx + 3..];
         match after_scheme.find('/') {
@@ -617,7 +629,7 @@ fn parse_destination(raw_dest: &str, mount_prefix: &str) -> String {
         raw_dest
     };
 
-    if let Some(stripped) = path_part.strip_prefix(mount_prefix) {
+    let raw_rel = if let Some(stripped) = path_part.strip_prefix(mount_prefix) {
         if stripped.is_empty() {
             "/".to_string()
         } else {
@@ -626,7 +638,8 @@ fn parse_destination(raw_dest: &str, mount_prefix: &str) -> String {
     } else {
         let (_, rel) = split_dav_mount(path_part);
         rel
-    }
+    };
+    dav_path::decode_path(&raw_rel).ok()
 }
 
 fn build_multistatus_xml(mount_prefix: &str, nodes: &[NodeMetadata]) -> String {
@@ -634,12 +647,14 @@ fn build_multistatus_xml(mount_prefix: &str, nodes: &[NodeMetadata]) -> String {
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
     );
     for node in nodes {
+        // `mount_prefix` comes from the request URI and is already encoded.
+        let encoded_path = dav_path::encode_path(&node.path);
         let href = if node.path == "/" {
             format!("{mount_prefix}/")
         } else if node.kind == NodeKind::Directory {
-            format!("{mount_prefix}{}/", node.path)
+            format!("{mount_prefix}{encoded_path}/")
         } else {
-            format!("{mount_prefix}{}", node.path)
+            format!("{mount_prefix}{encoded_path}")
         };
         let escaped_href = escape(&href);
         let escaped_id = escape(&node.id);

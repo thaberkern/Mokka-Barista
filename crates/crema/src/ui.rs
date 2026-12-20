@@ -8,7 +8,7 @@ use mokkabarista_core::{
 use crate::{
     MeInfo, SearchResponse, ShareTargets, SharedItem,
     dav_client::DavEntry,
-    i18n::{Lang, t},
+    i18n::{Lang, Texts, t},
 };
 
 // Farbschema „Harbor Mint“ (übernommen aus StockHarbor, docs/BRAND.md dort).
@@ -420,6 +420,43 @@ code, pre, kbd { font-family: var(--font-mono); }
 }
 .menu-item:hover { background: var(--hover); text-decoration: none; }
 .menu-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
+.menu-item .sub-caret { margin-left: auto; color: var(--muted); display: inline-flex; }
+.submenu-wrap { position: relative; }
+.submenu {
+  position: absolute;
+  left: 100%;
+  top: -.35rem;
+  min-width: 290px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--pop-shadow);
+  padding: .35rem;
+  display: none;
+  flex-direction: column;
+  gap: .1rem;
+  z-index: 41;
+}
+.submenu-wrap:hover > .submenu, .submenu-wrap.open > .submenu { display: flex; }
+.submenu-wrap:hover > .menu-item, .submenu-wrap.open > .menu-item { background: var(--hover); }
+.menu-group-label {
+  padding: .5rem .7rem .2rem;
+  font-size: .68rem;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.menu-group-label:first-child { padding-top: .3rem; }
+.submenu .menu-item span:not(.menu-ext) { white-space: nowrap; }
+.menu-item .menu-ext { margin-left: auto; padding-left: .75rem; color: var(--muted); font-family: var(--font-mono, ui-monospace, monospace); font-size: .78rem; }
+@media (max-width: 720px) {
+  .submenu { position: static; min-width: 0; max-height: none; border: none; box-shadow: none; padding: 0 0 .2rem .9rem; }
+  .submenu-wrap:hover > .submenu { display: none; }
+  .submenu-wrap.open > .submenu { display: flex; }
+}
 
 .modal-backdrop {
   position: fixed;
@@ -801,6 +838,73 @@ const CODE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const WYSIWYG_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>"##;
 const MORE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>"##;
 const LIST_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>"##;
+const OFFICE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><polyline points="14 3 14 8 19 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>"##;
+const DOC_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><polyline points="14 3 14 8 19 8"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="15.5" x2="15" y2="15.5"/><line x1="9" y1="19" x2="12" y2="19"/></svg>"##;
+const SHEET_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/></svg>"##;
+const SLIDES_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="12" y1="16" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>"##;
+const DRAW_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="4"/><rect x="12" y="12" width="9" height="9" rx="1.5"/><path d="M4 21l4-7 4 7z"/></svg>"##;
+const CHEVRON_RIGHT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>"##;
+
+/// Office formats offered under "New → Office document", grouped by kind.
+/// Every extension must be known to `wopi::office_mime_type` so the file
+/// opens in Collabora.
+const OFFICE_FORMATS: &[(OfficeGroup, &[(&str, &str)])] = &[
+    (OfficeGroup::Text, &[
+        ("odt", "OpenDocument Text"),
+        ("docx", "Word"),
+        ("doc", "Word 97–2003"),
+        ("rtf", "Rich Text"),
+    ]),
+    (OfficeGroup::Sheet, &[
+        ("ods", "OpenDocument Spreadsheet"),
+        ("xlsx", "Excel"),
+        ("xls", "Excel 97–2003"),
+        ("csv", "CSV"),
+    ]),
+    (OfficeGroup::Slides, &[
+        ("odp", "OpenDocument Presentation"),
+        ("pptx", "PowerPoint"),
+        ("ppt", "PowerPoint 97–2003"),
+    ]),
+    (OfficeGroup::Drawing, &[("odg", "OpenDocument Drawing")]),
+];
+
+#[derive(Clone, Copy)]
+enum OfficeGroup {
+    Text,
+    Sheet,
+    Slides,
+    Drawing,
+}
+
+fn office_submenu_html(txt: &Texts) -> String {
+    let mut items = String::new();
+    for (group, formats) in OFFICE_FORMATS {
+        let (label, icon) = match group {
+            OfficeGroup::Text => (txt.office_group_text, DOC_ICON_SVG),
+            OfficeGroup::Sheet => (txt.office_group_sheet, SHEET_ICON_SVG),
+            OfficeGroup::Slides => (txt.office_group_slides, SLIDES_ICON_SVG),
+            OfficeGroup::Drawing => (txt.office_group_drawing, DRAW_ICON_SVG),
+        };
+        items.push_str(&format!("<div class=\"menu-group-label\">{}</div>", html_escape(label)));
+        for (ext, name) in formats.iter() {
+            let title = format!("{name} (.{ext})");
+            items.push_str(&format!(
+                "<button type=\"button\" class=\"menu-item\" role=\"menuitem\" onclick=\"openCreateModal('office','{ext}','{}')\">{icon}<span>{}</span><span class=\"menu-ext\">.{ext}</span></button>",
+                html_escape(&title),
+                html_escape(name),
+            ));
+        }
+    }
+    format!(
+        "<div class=\"submenu-wrap\" onmouseenter=\"positionSubmenu(this)\">\
+           <button type=\"button\" class=\"menu-item\" aria-haspopup=\"true\" aria-expanded=\"false\" onclick=\"toggleSubmenu(event,this)\">{OFFICE_ICON_SVG}<span>{}</span><span class=\"sub-caret\">{CHEVRON_RIGHT_SVG}</span></button>\
+           <div class=\"submenu\" role=\"menu\">{items}</div>\
+         </div>",
+        html_escape(txt.office_label)
+    )
+}
+
 const GRID_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>"##;
 const STAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
 const STAR_FILLED_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#F59F00" stroke="#F59F00" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
@@ -998,7 +1102,7 @@ function toggleCtxMenu(e, btn){
   if (m && !wasOpen) m.classList.add('open');
 }
 function closeCtxMenus(){
-  document.querySelectorAll('.dropdown-menu.open').forEach(function(el){ el.classList.remove('open'); });
+  document.querySelectorAll('.dropdown-menu.open, .submenu-wrap.open').forEach(function(el){ el.classList.remove('open'); });
 }
 document.addEventListener('click', function(e){
   if (!e.target.closest('.menu-wrap')) closeCtxMenus();
@@ -1306,6 +1410,8 @@ fn render_browser_inner(
         file_count, txt.files_word, folder_count, txt.folders_word
     );
 
+    let office_menu = office_submenu_html(txt);
+
     let body = format!(
         "<div style=\"display:flex;align-items:flex-start;gap:1rem\">\
          <div id=\"main-drop-area\" style=\"flex:1;min-width:0\">\
@@ -1319,6 +1425,7 @@ fn render_browser_inner(
                  <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mkfile')\">{FILE_ICON_SVG}<span>{}</span></button>\
                  <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mktxt')\">{FILE_ICON_SVG}<span>{}</span></button>\
                  <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mkmd')\">{CODE_ICON_SVG}<span>{}</span></button>\
+                 {office_menu}\
                  <button type=\"button\" class=\"menu-item\" onclick=\"openSpaceModalFromMenu()\">{FOLDER_ICON_SVG}<span>{}</span></button>\
                </div>\
              </div>\
@@ -1475,7 +1582,24 @@ fn render_browser_inner(
            var m = document.getElementById('new-menu');\
            if (m) m.classList.toggle('open');\
          }}\
-         function openCreateModal(kind){{\
+         function toggleSubmenu(e, btn){{\
+           e.stopPropagation();\
+           var w = btn.parentElement;\
+           var open = w.classList.toggle('open');\
+           btn.setAttribute('aria-expanded', open ? 'true' : 'false');\
+           if (open) positionSubmenu(w);\
+         }}\
+         function positionSubmenu(w){{\
+           var sub = w.querySelector('.submenu');\
+           if (!sub || window.matchMedia('(max-width: 720px)').matches) return;\
+           sub.style.top = '';\
+           requestAnimationFrame(function(){{\
+             var r = sub.getBoundingClientRect();\
+             var over = r.bottom - (window.innerHeight - 8);\
+             if (over > 0) sub.style.top = 'calc(-.35rem - ' + Math.min(over, r.top - 8) + 'px)';\
+           }});\
+         }}\
+         function openCreateModal(kind, officeExt, officeTitle){{\
            closeCtxMenus();\
            var form = document.getElementById('create-form');\
            var title = document.getElementById('create-title');\
@@ -1484,6 +1608,7 @@ fn render_browser_inner(
            if (ext) ext.value = '';\
            if (kind === 'mktxt') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='notes.txt'; if (ext) ext.value='txt'; }}\
            else if (kind === 'mkmd') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='notes.md'; if (ext) ext.value='md'; }}\
+           else if (kind === 'office') {{ form.action='/actions/mkfile'; title.textContent=officeTitle; inp.placeholder='{}.' + officeExt; if (ext) ext.value=officeExt; }}\
            else if (kind === 'mkfile') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='{}'; }}\
            else {{ form.action='/actions/mkdir'; title.textContent='{}'; inp.placeholder='{}'; }}\
            inp.value = '';\
@@ -1625,7 +1750,7 @@ fn render_browser_inner(
         txt.move_label, txt.copy_label, txt.dest_placeholder, txt.apply_btn,
         txt.col_name, txt.col_size, txt.col_modified, txt.col_actions,
         txt.details_title, txt.select_file_hint, txt.last_modified_label, txt.col_size, txt.content_type_label,
-        txt.text_file_label, txt.md_file_label, txt.create_file_btn, txt.new_file_placeholder, txt.create_folder_btn, txt.new_folder_placeholder,
+        txt.text_file_label, txt.md_file_label, txt.office_name_placeholder, txt.create_file_btn, txt.new_file_placeholder, txt.create_folder_btn, txt.new_folder_placeholder,
     );
 
     let active_nav = if is_favorites_view { "favorites" } else { "files" };

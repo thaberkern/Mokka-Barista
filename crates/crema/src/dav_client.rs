@@ -59,7 +59,9 @@ pub fn parse_propfind_xml(xml: &str, requested_path: &str) -> Vec<DavEntry> {
                     let text = e.unescape().unwrap_or_default().to_string();
                     if current_tag.ends_with("href") {
                         let rel = text.strip_prefix("/dav").unwrap_or(&text);
-                        let norm = normalize_rel(rel);
+                        let decoded = mokkabarista_core::dav_path::decode_path(rel)
+                            .unwrap_or_else(|_| rel.to_string());
+                        let norm = normalize_rel(&decoded);
                         entry.name = norm
                             .rsplit('/')
                             .next()

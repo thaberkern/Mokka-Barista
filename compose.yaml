@@ -10,6 +10,8 @@ services:
       RISTRETTO_URL: http://ristretto:8081
       CUPPING_URL: http://cupping:8082
       COLLABORA_URL: http://collabora:9980
+      # Adresse, unter der Collabora boiler erreicht (WOPISrc)
+      WOPI_SRC_URL: http://boiler:8080
       WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
       # Service-Token für crema/ristretto/cupping; muss zu deren BOILER_AUTH_TOKEN passen
       AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
@@ -115,17 +117,21 @@ services:
   collabora:
     image: collabora/code:latest
     environment:
+      # WOPI-Host, den Collabora erreichen darf (boiler im Compose-Netz)
       aliasgroup1: http://boiler:8080
-      extra_params: --o:ssl.enable=false --o:ssl.termination=true
+      # Adresse von Collabora aus Sicht des Browsers
+      server_name: ${COLLABORA_SERVER_NAME:-localhost:9980}
+      # Seite, die Collabora im iframe einbetten darf (crema aus Sicht des Browsers)
+      extra_params: >-
+        --o:ssl.enable=false
+        --o:ssl.termination=${COLLABORA_SSL_TERMINATION:-false}
+        --o:net.frame_ancestors=${COLLABORA_FRAME_ANCESTORS:-localhost:3001}
       DONT_GEN_SSL_CERT: "true"
     ports:
       - "9980:9980"
+    # Das Image enthält weder Shell noch curl; ein Healthcheck kann darin nicht laufen.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9980/hosting/discovery"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
+      disable: true
 
 volumes:
   boiler_data:

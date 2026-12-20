@@ -77,6 +77,31 @@ pub fn verify_wopi_token(
     Ok(claims)
 }
 
+/// Appends `WOPISrc=<encoded url>` to a discovery `urlsrc` (which usually
+/// ends in `?` or carries placeholder parameters like `<ui=UI_LLCC&>`).
+pub fn append_wopi_src(action_url: &str, wopi_src: &str) -> String {
+    let encoded = percent_encoding::utf8_percent_encode(wopi_src, percent_encoding::NON_ALPHANUMERIC);
+    // Drop discovery placeholders such as `<ui=UI_LLCC&>`.
+    let mut base = String::new();
+    let mut depth = 0;
+    for ch in action_url.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => base.push(ch),
+            _ => {}
+        }
+    }
+    let sep = if base.ends_with('?') || base.ends_with('&') {
+        ""
+    } else if base.contains('?') {
+        "&"
+    } else {
+        "?"
+    };
+    format!("{base}{sep}WOPISrc={encoded}")
+}
+
 pub fn parse_discovery_urlsrc(xml: &str, ext: &str) -> Option<String> {
     let target_ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let mut reader = Reader::from_str(xml);
@@ -149,6 +174,15 @@ pub async fn create_wopi_session(
             }
         }
     }
+
+    // Collabora needs to know where to fetch the file (WOPISrc); the URL must
+    // be reachable from the Collabora container, not from the browser.
+    let wopi_src = format!(
+        "{}/wopi/files/{}",
+        state.config.wopi_src_url.trim_end_matches('/'),
+        file_id
+    );
+    action_url = append_wopi_src(&action_url, &wopi_src);
 
     let (access_token, access_token_ttl) = mint_wopi_token(
         &state.config.wopi_secret,
@@ -388,6 +422,22 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wopi_src_is_appended_and_placeholders_removed() {
+        assert_eq!(
+            append_wopi_src("http://localhost:9980/browser/abc/cool.html?", "http://boiler:8080/wopi/files/f1"),
+            "http://localhost:9980/browser/abc/cool.html?WOPISrc=http%3A%2F%2Fboiler%3A8080%2Fwopi%2Ffiles%2Ff1"
+        );
+        assert_eq!(
+            append_wopi_src("http://c/cool.html?<ui=UI_LLCC&>", "http://b/wopi/files/x"),
+            "http://c/cool.html?WOPISrc=http%3A%2F%2Fb%2Fwopi%2Ffiles%2Fx"
+        );
+        assert_eq!(
+            append_wopi_src("http://c/browser/dist/cool.html", "http://b/wopi/files/x"),
+            "http://c/browser/dist/cool.html?WOPISrc=http%3A%2F%2Fb%2Fwopi%2Ffiles%2Fx"
+        );
+    }
 
     #[test]
     fn discovery_xml_extracts_urlsrc_for_extension() {

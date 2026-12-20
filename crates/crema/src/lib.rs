@@ -12,6 +12,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mokkabarista_core::{
+    dav_path,
     model::{GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, UserAccount},
     wopi::WopiSessionResponse,
 };
@@ -798,8 +799,8 @@ async fn action_rename(
         let dst = format!("{parent}/{clean_name}");
         if dst != src {
             let base = state.config.boiler_url.trim_end_matches('/');
-            let url = format!("{base}/dav{src}");
-            let dest_url = format!("{base}/dav{dst}");
+            let url = format!("{base}/dav{}", dav_path::encode_path(&src));
+            let dest_url = format!("{base}/dav{}", dav_path::encode_path(&dst));
             let method = Method::from_bytes(b"MOVE").unwrap();
             let _ = state
                 .client
@@ -841,7 +842,7 @@ async fn action_bulk(
     match form.action.as_str() {
         "delete" => {
             for p in paths {
-                let url = format!("{base}/dav{p}");
+                let url = format!("{base}/dav{}", dav_path::encode_path(&p));
                 let _ = state
                     .client
                     .delete(&url)
@@ -876,8 +877,8 @@ async fn action_bulk(
                     format!("{dst_dir}/{fname}")
                 };
                 if dst != src {
-                    let url = format!("{base}/dav{src}");
-                    let dest_url = format!("{base}/dav{dst}");
+                    let url = format!("{base}/dav{}", dav_path::encode_path(&src));
+                    let dest_url = format!("{base}/dav{}", dav_path::encode_path(&dst));
                     let _ = state
                         .client
                         .request(method.clone(), &url)
@@ -1167,7 +1168,7 @@ async fn preview_page(
         return Redirect::to("/login").into_response();
     };
     let rel = normalize_rel(&q.path);
-    let url = format!("{}/dav{rel}", state.config.boiler_url.trim_end_matches('/'));
+    let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let entry = match state
         .client
@@ -1218,7 +1219,7 @@ async fn text_edit_page(
         return Redirect::to("/login").into_response();
     };
     let rel = normalize_rel(&q.path);
-    let url = format!("{}/dav{rel}", state.config.boiler_url.trim_end_matches('/'));
+    let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let entry = match state
         .client
@@ -1287,7 +1288,7 @@ async fn action_save_text(
         return Redirect::to("/login").into_response();
     };
     let rel = normalize_rel(&form.path);
-    let url = format!("{}/dav{rel}", state.config.boiler_url.trim_end_matches('/'));
+    let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let ctype = if ui::is_markdown_name(&rel) {
         "text/markdown; charset=utf-8"
     } else {
@@ -1517,7 +1518,7 @@ async fn action_mkdir(
         } else {
             format!("{parent}/{clean_name}")
         };
-        let url = format!("{}/dav{target}", state.config.boiler_url.trim_end_matches('/'));
+        let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&target));
         let mkcol = Method::from_bytes(b"MKCOL").unwrap();
         let _ = state
             .client
@@ -1557,8 +1558,8 @@ async fn action_mkfile(
         } else {
             mokkabarista_core::wopi::office_mime_type(ext_part).unwrap_or("text/plain")
         };
-        let url = format!("{}/dav{target}", state.config.boiler_url.trim_end_matches('/'));
-        let _ = state
+        let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&target));
+        let res = state
             .client
             .put(&url)
             .header(header::AUTHORIZATION, &auth_hdr)
@@ -1566,6 +1567,24 @@ async fn action_mkfile(
             .body(Vec::new())
             .send()
             .await;
+        // New office documents open straight in Collabora, which turns the
+        // empty file into a blank document of the extension's type.
+        if mokkabarista_core::wopi::is_supported_office_file(&clean_name) {
+            let file_id = res.ok().filter(|r| r.status().is_success()).and_then(|r| {
+                r.headers()
+                    .get("oc-fileid")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            });
+            if let Some(id) = file_id {
+                return Redirect::to(&format!(
+                    "/edit/{}?path={}",
+                    urlencoding::encode(&id),
+                    urlencoding::encode(&target)
+                ))
+                .into_response();
+            }
+        }
     }
     Redirect::to(&browse_href(&parent)).into_response()
 }
@@ -1609,7 +1628,7 @@ async fn action_upload(
             } else {
                 format!("{target_dir}/{clean}")
             };
-            let url = format!("{}/dav{target}", state.config.boiler_url.trim_end_matches('/'));
+            let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&target));
             let _ = state
                 .client
                 .put(&url)
@@ -1635,7 +1654,7 @@ async fn action_delete(
     let target = normalize_rel(&form.path);
     let back = normalize_rel(&form.back);
     if target != "/" {
-        let url = format!("{}/dav{target}", state.config.boiler_url.trim_end_matches('/'));
+        let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&target));
         let _ = state
             .client
             .delete(&url)
@@ -1659,8 +1678,8 @@ async fn action_transfer(
     let back = normalize_rel(&form.back);
     if src != "/" && dst != "/" && src != dst {
         let base = state.config.boiler_url.trim_end_matches('/');
-        let url = format!("{base}/dav{src}");
-        let dest_url = format!("{base}/dav{dst}");
+        let url = format!("{base}/dav{}", dav_path::encode_path(&src));
+        let dest_url = format!("{base}/dav{}", dav_path::encode_path(&dst));
         let method_bytes: &[u8] = if form.mode == "copy" { b"COPY" } else { b"MOVE" };
         let method = Method::from_bytes(method_bytes).unwrap();
         let _ = state
@@ -1683,7 +1702,7 @@ async fn api_download(
     let auth_hdr = extract_cookie_auth(&headers_map)
         .unwrap_or_else(|| format!("Bearer {}", state.config.boiler_auth_token));
     let rel = normalize_rel(&q.path);
-    let url = format!("{}/dav{rel}", state.config.boiler_url.trim_end_matches('/'));
+    let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let Ok(resp) = state
         .client
         .get(&url)
@@ -1853,7 +1872,7 @@ async fn fetch_propfind(
     path: &str,
 ) -> Result<Vec<DavEntry>, String> {
     let rel = normalize_rel(path);
-    let url = format!("{}/dav{rel}", state.config.boiler_url.trim_end_matches('/'));
+    let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let resp = state
         .client

@@ -28,6 +28,7 @@ fn test_app() -> (
         cupping_url: None,
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
+        wopi_src_url: "http://boiler:8080".to_string(),
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -1052,6 +1053,7 @@ async fn own_avatar_can_be_uploaded_and_removed() {
         cupping_url: None,
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
+        wopi_src_url: "http://boiler:8080".to_string(),
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage.ensure_seed_admin("admin", "secret").unwrap();
@@ -1109,6 +1111,105 @@ async fn own_avatar_can_be_uploaded_and_removed() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn webdav_paths_are_percent_decoded_and_hrefs_encoded() {
+    let (app, dir, _rx) = test_app();
+    let auth = basic_auth();
+    let send = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let body_of = |res: axum::response::Response| async move {
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+
+    let res = send(
+        Request::builder()
+            .method("MKCOL")
+            .uri("/dav/Team%20Docs")
+            .header(header::AUTHORIZATION, auth.clone())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // OpenCloud path with spaces, umlaut and a literal '#' and '%'.
+    let res = send(
+        Request::put("/remote.php/dav/files/admin/Team%20Docs/Cold%20brew%20%C3%A4%20%231%20100%25.txt")
+            .header(header::AUTHORIZATION, auth.clone())
+            .body(Body::from("brew"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    // Same file is reachable via /dav, decoded name is stored.
+    let res = send(
+        Request::get("/dav/Team%20Docs/Cold%20brew%20%C3%A4%20%231%20100%25.txt")
+            .header(header::AUTHORIZATION, auth.clone())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_of(res).await, "brew");
+
+    let res = send(
+        Request::builder()
+            .method("PROPFIND")
+            .uri("/dav/Team%20Docs")
+            .header(header::AUTHORIZATION, auth.clone())
+            .header("Depth", "1")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::MULTI_STATUS);
+    let xml = body_of(res).await;
+    assert!(xml.contains("<D:href>/dav/Team%20Docs/</D:href>"), "{xml}");
+    assert!(
+        xml.contains("<D:href>/dav/Team%20Docs/Cold%20brew%20%C3%A4%20%231%20100%25.txt</D:href>"),
+        "{xml}"
+    );
+    assert!(!xml.contains("%2520"), "double-encoded: {xml}");
+
+    // MOVE with an encoded absolute Destination URL.
+    let res = send(
+        Request::builder()
+            .method("MOVE")
+            .uri("/dav/Team%20Docs/Cold%20brew%20%C3%A4%20%231%20100%25.txt")
+            .header(header::AUTHORIZATION, auth.clone())
+            .header("Destination", "http://localhost:8080/dav/Team%20Docs/Fl%C3%BCssig%20Gold.txt")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = send(
+        Request::get("/dav/Team%20Docs/Fl%C3%BCssig%20Gold.txt")
+            .header(header::AUTHORIZATION, auth.clone())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Encoded slashes and encoded traversal are rejected.
+    for uri in ["/dav/a%2Fb.txt", "/dav/%2e%2e/escape.txt"] {
+        let res = send(
+            Request::put(uri)
+                .header(header::AUTHORIZATION, auth.clone())
+                .body(Body::from("x"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
 
     let _ = std::fs::remove_dir_all(dir);
 }

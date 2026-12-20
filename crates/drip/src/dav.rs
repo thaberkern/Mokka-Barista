@@ -1,3 +1,4 @@
+use mokkabarista_core::dav_path;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use reqwest::{Client, Method, StatusCode, header};
@@ -43,7 +44,7 @@ impl DavClient {
     }
 
     async fn propfind_depth_1(&self, rel_path: &str) -> Result<Vec<RemoteEntry>, String> {
-        let url = format!("{}{}", self.base_url, rel_path);
+        let url = format!("{}{}", self.base_url, dav_path::encode_path(rel_path));
         let method = Method::from_bytes(b"PROPFIND").unwrap();
         let resp = self
             .client
@@ -62,7 +63,7 @@ impl DavClient {
     }
 
     pub async fn download(&self, rel_path: &str) -> Result<(Vec<u8>, String), String> {
-        let url = format!("{}{}", self.base_url, normalize_rel(rel_path));
+        let url = format!("{}{}", self.base_url, dav_path::encode_path(&normalize_rel(rel_path)));
         let resp = self
             .client
             .get(&url)
@@ -92,7 +93,7 @@ impl DavClient {
         data: &[u8],
         if_match: Option<&str>,
     ) -> Result<String, String> {
-        let url = format!("{}{}", self.base_url, normalize_rel(rel_path));
+        let url = format!("{}{}", self.base_url, dav_path::encode_path(&normalize_rel(rel_path)));
         let mut req = self
             .client
             .put(&url)
@@ -120,7 +121,7 @@ impl DavClient {
     }
 
     pub async fn mkdir(&self, rel_path: &str) -> Result<(), String> {
-        let url = format!("{}{}", self.base_url, normalize_rel(rel_path));
+        let url = format!("{}{}", self.base_url, dav_path::encode_path(&normalize_rel(rel_path)));
         let method = Method::from_bytes(b"MKCOL").unwrap();
         let resp = self
             .client
@@ -137,7 +138,7 @@ impl DavClient {
     }
 
     pub async fn delete(&self, rel_path: &str) -> Result<(), String> {
-        let url = format!("{}{}", self.base_url, normalize_rel(rel_path));
+        let url = format!("{}{}", self.base_url, dav_path::encode_path(&normalize_rel(rel_path)));
         let resp = self
             .client
             .delete(&url)
@@ -202,7 +203,9 @@ fn parse_propfind_xml(xml: &str, requested_path: &str) -> Vec<RemoteEntry> {
                     let text = e.unescape().unwrap_or_default().to_string();
                     if current_tag.ends_with("href") {
                         let rel = text.strip_prefix("/dav").unwrap_or(&text);
-                        entry.path = normalize_rel(rel);
+                        let decoded = dav_path::decode_path(rel)
+                            .unwrap_or_else(|_| rel.to_string());
+                        entry.path = normalize_rel(&decoded);
                     } else if current_tag.ends_with("getcontentlength") {
                         entry.size = text.parse().unwrap_or(0);
                     } else if current_tag.ends_with("getetag") {

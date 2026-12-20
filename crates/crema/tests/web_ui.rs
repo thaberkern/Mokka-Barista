@@ -114,6 +114,12 @@ async fn start_mock_backends() -> (String, String, String) {
             }),
         )
         .route(
+            "/dav/{*path}",
+            axum::routing::put(|| async {
+                (StatusCode::CREATED, [("oc-fileid", "new-office-1")], "")
+            }),
+        )
+        .route(
             "/dav/",
             any(|| async {
                 (
@@ -628,4 +634,36 @@ async fn profile_actions_report_status_and_settings_show_client_urls() {
     assert!(html.contains("http://files.example.test:8080/remote.php/dav/files/admin/"));
     assert!(html.contains("name=\"lang\" value=\"de\" class=\"choice inline active\""));
     assert!(html.contains("data-theme-choice=\"auto\""));
+}
+
+#[tokio::test]
+async fn new_menu_offers_office_formats_and_opens_them_in_collabora() {
+    let (boiler_url, ristretto_url, cupping_url) = start_mock_backends().await;
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url,
+            ristretto_url,
+            cupping_url,
+            boiler_auth_token: "dev-token".to_string(),
+            public_boiler_url: "http://localhost:8080".to_string(),
+        },
+        client: Client::new(),
+    });
+    let cookie = format!("mokka_auth={}", STANDARD.encode("admin:admin"));
+
+    let html = get_html(&app, &cookie, "/").await;
+    assert!(html.contains("class=\"submenu-wrap\""));
+    for ext in ["odt", "docx", "doc", "rtf", "ods", "xlsx", "xls", "csv", "odp", "pptx", "ppt", "odg"] {
+        assert!(html.contains(&format!("openCreateModal('office','{ext}'")), "missing {ext}");
+        assert!(mokkabarista_core::wopi::is_supported_office_file(&format!("x.{ext}")), "{ext} not editable");
+    }
+
+    // Office file: extension appended, redirect to the Collabora editor.
+    let res = post_form(&app, &cookie, "/actions/mkfile", "parent=%2FTeam+Docs&name=Budget+2027&ext=xlsx").await;
+    assert_eq!(location(&res), "/edit/new-office-1?path=%2FTeam%20Docs%2FBudget%202027.xlsx");
+
+    // Plain text file still goes back to the folder.
+    let res = post_form(&app, &cookie, "/actions/mkfile", "parent=%2F&name=notes&ext=txt").await;
+    assert_eq!(location(&res), "/");
 }

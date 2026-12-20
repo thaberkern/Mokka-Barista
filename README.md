@@ -23,7 +23,7 @@
 - **Your files, your server** — personal files, shared **Spaces** with custom colors, **Favorites**, and sharing with individual users or groups.
 - **Works with existing clients** — WebDAV (`PROPFIND`, ranges, `If-Match`/`If-None-Match`, `MOVE`/`COPY`, …), OpenCloud chunked uploads, TUS resumable uploads and OCS/LibreGraph endpoints, so standard WebDAV and OpenCloud-style clients can connect.
 - **Modern web interface** — list and thumbnail grid views, drag-and-drop upload, bulk actions, a details sidebar, inline previews, and light/dark mode. Available in English and German.
-- **Built-in editors** — edit text and Markdown files (syntax or WYSIWYG mode) in the browser; edit office documents with **Collabora Online** via WOPI.
+- **Built-in editors** — edit text and Markdown files (syntax or WYSIWYG mode) in the browser; create and edit office documents (ODF, Word, Excel, PowerPoint, RTF, CSV) with **Collabora Online** via WOPI.
 - **Thumbnails** for images and PDFs, rendered by [imagor](https://github.com/cshum/imagor) and cached.
 - **Full-text search** across file names and text content, powered by [tantivy](https://github.com/quickwit-oss/tantivy).
 - **Multi-user** — Argon2id password hashing, admin area for users and groups, and role-based access.
@@ -96,6 +96,9 @@ All settings are read from `.env` next to `compose.yaml`:
 | `IMAGOR_SECRET` | `dev-secret` | Signs thumbnail URLs between `ristretto` and `imagor` |
 | `WOPI_SECRET` | `dev-wopi-secret` | Signs Collabora (WOPI) access tokens |
 | `PUBLIC_BOILER_URL` | `http://localhost:8080` | Address of the file API as users see it; shown on the settings page for WebDAV and sync clients |
+| `COLLABORA_SERVER_NAME` | `localhost:9980` | Host (and port) of Collabora as users' browsers reach it |
+| `COLLABORA_FRAME_ANCESTORS` | `localhost:3001` | Host of the web UI as users see it; Collabora only allows being embedded there |
+| `COLLABORA_SSL_TERMINATION` | `false` | Set to `true` when a reverse proxy serves Collabora via HTTPS |
 
 > [!WARNING]
 > The defaults are meant for local testing only. Always use the generated secrets for anything reachable from other machines, and put the stack behind a reverse proxy with TLS (for example Caddy, Traefik or nginx) — the services themselves speak plain HTTP.

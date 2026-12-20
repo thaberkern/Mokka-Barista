@@ -11,6 +11,36 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-core] - 0.5.0 (2026-12-20)
+### Added
+- `wopi::office_mime_type` kennt jetzt auch OpenDocument-Zeichnungen (`odg`).
+- Modul `dav_path` mit `encode_path`, `encode_segment` und `decode_path` für die Percent-Kodierung von WebDAV-Pfaden (RFC 3986). Dekodiert wird pro Segment; kodierte Schrägstriche (`%2F`) und Null-Bytes werden abgelehnt.
+
+## [mokkabarista-boiler] - 0.7.0 (2026-12-20)
+### Added
+- Neue Umgebungsvariable `WOPI_SRC_URL` (Standard `http://boiler:8080`): Adresse, unter der Collabora `boiler` erreicht.
+### Fixed
+- **Office-Bearbeitung mit Collabora funktioniert jetzt**: Die Editor-URL aus `POST /api/wopi/session/{id}` enthielt keinen `WOPISrc`-Parameter, Collabora wusste also nicht, welche Datei es laden soll. Platzhalter aus der Discovery (`<ui=UI_LLCC&>`) werden entfernt.
+- **WebDAV-Pfade werden dekodiert**: Leerzeichen, Umlaute und Sonderzeichen in Anfragepfaden und im `Destination`-Header (`MOVE`/`COPY`, OpenCloud-Chunking) wurden bisher nicht dekodiert, sodass z. B. `Cold%20brew.txt` wörtlich als Dateiname gespeichert wurde. Ungültige Kodierungen, `%2F` und kodiertes `..` liefern `400`.
+- `<D:href>` in `PROPFIND`-Antworten wird jetzt percent-kodiert, wie es WebDAV- und OpenCloud-Clients erwarten.
+
+## [mokkabarista-crema] - 0.16.0 (2026-12-20)
+### Added
+- **Neu → Office-Dokument**: Untermenü mit allen Office-Formaten, die Collabora bearbeiten kann, gruppiert nach Dokument (`odt`, `docx`, `doc`, `rtf`), Tabelle (`ods`, `xlsx`, `xls`, `csv`), Präsentation (`odp`, `pptx`, `ppt`) und Zeichnung (`odg`), jeweils mit Dateiendung. Die neue Datei wird leer angelegt und sofort in Collabora geöffnet, das daraus ein leeres Dokument des passenden Typs macht. Auf schmalen Bildschirmen klappt das Untermenü unter dem Eintrag auf.
+### Fixed
+- Pfade werden beim Zugriff auf `boiler` per WebDAV kodiert und `href`s dekodiert; Dateinamen mit `#`, `?` oder `%` funktionieren damit.
+### Changed
+- Hinweis auf die Standard-Zugangsdaten `admin / admin` von der Anmeldeseite entfernt.
+
+## [mokkabarista-drip] - 0.2.1 (2026-12-20)
+### Fixed
+- Pfade werden in WebDAV-Anfragen kodiert und `href`s aus `PROPFIND` dekodiert.
+
+## [Infra] - 2026-12-20 (Collabora)
+### Fixed
+- Collabora meldete seine interne Adresse `https://collabora:9980` als Editor-URL, die der Browser weder auflösen noch per HTTPS erreichen kann. Neu in `compose.yaml`: `server_name` (`COLLABORA_SERVER_NAME`, Standard `localhost:9980`), `ssl.termination` (`COLLABORA_SSL_TERMINATION`, Standard `false`) und `net.frame_ancestors` (`COLLABORA_FRAME_ANCESTORS`, Standard `localhost:3001`), damit crema den Editor einbetten darf.
+- Healthcheck von Collabora abgeschaltet: Das Image enthält weder Shell noch `curl`, der Container galt deshalb immer als „unhealthy“.
+
 ## [Infra] - 2026-12-20
 ### Added
 - **README** für GitHub neu geschrieben: Screenshots (`docs/screenshots/`), Installationsanleitung (Skript und manuell), Konfigurationstabelle, Ports, Clients verbinden, Betrieb, Architekturdiagramm.

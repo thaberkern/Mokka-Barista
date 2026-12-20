@@ -18,6 +18,7 @@ async fn start_boiler() -> (String, std::path::PathBuf) {
         cupping_url: None,
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
+        wopi_src_url: "http://boiler:8080".to_string(),
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     let app = build_router(AppState {

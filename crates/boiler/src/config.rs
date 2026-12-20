@@ -12,6 +12,8 @@ pub struct Config {
     pub cupping_url: Option<String>,
     pub collabora_url: Option<String>,
     pub wopi_secret: String,
+    /// Base URL under which Collabora reaches boiler's `/wopi/files/*` (WOPISrc).
+    pub wopi_src_url: String,
 }
 
 impl Config {
@@ -39,6 +41,8 @@ impl Config {
                 .filter(|s| !s.is_empty()),
             wopi_secret: std::env::var("WOPI_SECRET")
                 .unwrap_or_else(|_| "dev-wopi-secret".to_string()),
+            wopi_src_url: std::env::var("WOPI_SRC_URL")
+                .unwrap_or_else(|_| "http://boiler:8080".to_string()),
         }
     }
 }

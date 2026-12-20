@@ -57,6 +57,7 @@ pub fn office_mime_type(ext: &str) -> Option<&'static str> {
         "odt" => Some("application/vnd.oasis.opendocument.text"),
         "ods" => Some("application/vnd.oasis.opendocument.spreadsheet"),
         "odp" => Some("application/vnd.oasis.opendocument.presentation"),
+        "odg" => Some("application/vnd.oasis.opendocument.graphics"),
         "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
