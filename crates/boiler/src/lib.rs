@@ -2,6 +2,7 @@ pub mod admin;
 pub mod auth;
 pub mod config;
 pub mod events;
+pub mod files;
 pub mod ocs;
 pub mod shares;
 pub mod storage;
@@ -24,6 +25,9 @@ pub struct AppState {
     pub events: EventDispatcher,
 }
 
+/// Largest body of a single TUS `PATCH`.
+pub const TUS_MAX_CHUNK: usize = 256 * 1024 * 1024;
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(ocs::healthz))
@@ -35,6 +39,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/graph/v1.0/me/drives", get(ocs::graph_me_drives))
         .route("/api/me", get(shares::get_me))
         .route("/api/me/lang", patch(shares::update_my_lang))
+        .route("/api/me/usage", get(files::usage))
+        .route("/api/trash", get(files::list_trash).post(files::trash_paths).delete(files::empty))
+        .route("/api/trash/{id}", delete(files::purge))
+        .route("/api/trash/{id}/restore", post(files::restore))
+        .route("/api/zip", post(files::zip_download))
         .route("/api/me/profile", patch(shares::update_my_profile))
         .route("/api/me/password", post(shares::change_my_password))
         .route(
@@ -64,11 +73,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/admin/users",
             get(admin::list_users).post(admin::create_user),
         )
-        .route("/api/admin/users/{id}", patch(admin::update_user))
+        .route("/api/admin/users/{id}", patch(admin::update_user).delete(admin::delete_user))
+        .route("/api/admin/overview", get(admin::overview))
         .route("/api/admin/users/{id}/password", post(admin::reset_password))
         .route(
             "/api/admin/groups",
             get(admin::list_groups).post(admin::create_group),
+        )
+        .route(
+            "/api/admin/groups/{group_id}",
+            patch(admin::rename_group).delete(admin::delete_group),
         )
         .route(
             "/api/admin/groups/{group_id}/members",
@@ -106,7 +120,10 @@ pub fn build_router(state: AppState) -> Router {
             "/tus/{id}",
             head(tus::tus_head)
                 .patch(tus::tus_patch)
-                .delete(tus::tus_delete),
+                .delete(tus::tus_delete)
+                // One PATCH carries a whole chunk; axum's default of 2 MB is
+                // far below what web and desktop clients send.
+                .layer(axum::extract::DefaultBodyLimit::max(TUS_MAX_CHUNK)),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

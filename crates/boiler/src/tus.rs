@@ -11,7 +11,14 @@ use mokkabarista_core::{
     protocol::{TUS_EXTENSIONS, TUS_PROTOCOL_VERSION, headers},
 };
 
-use crate::{AppState, auth::AuthContext, webdav::map_storage_error};
+use mokkabarista_core::model::UserRole;
+
+use crate::{
+    AppState,
+    auth::AuthContext,
+    storage::{is_trash_path, normalize_path},
+    webdav::map_storage_error,
+};
 
 pub async fn tus_options(State(state): State<AppState>) -> Response {
     let mut res = StatusCode::NO_CONTENT.into_response();
@@ -76,10 +83,32 @@ pub async fn tus_create(
         .find(|(k, _)| k == "filetype")
         .map(|(_, v)| v.clone());
 
-    if let Ok(existing) = state.storage.get_node(&target_path) {
+    // Same rules as a WebDAV PUT: overwrite needs write access to the file,
+    // a new file write access to its folder (the root is open to everyone).
+    let Ok(target_path) = normalize_path(&target_path) else {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    };
+    if is_trash_path(&target_path) {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    }
+    let check = match state.storage.get_node(&target_path) {
+        Ok(existing) => Some(existing.id),
+        Err(_) => {
+            let parent = match target_path.rfind('/') {
+                Some(0) | None => "/".to_string(),
+                Some(i) => target_path[..i].to_string(),
+            };
+            if parent == "/" {
+                None
+            } else {
+                state.storage.get_node(&parent).ok().map(|n| n.id)
+            }
+        }
+    };
+    if let Some(node_id) = check {
         if let Ok(false) = state
             .storage
-            .check_node_access(&existing.id, &auth.user_id, auth.role, true)
+            .check_node_access(&node_id, &auth.user_id, auth.role, true)
         {
             return (StatusCode::FORBIDDEN, "Write access denied").into_response();
         }
@@ -87,7 +116,7 @@ pub async fn tus_create(
 
     match state
         .storage
-        .create_tus_upload(&target_path, length, content_type)
+        .create_tus_upload(&target_path, length, content_type, &auth.user_id)
     {
         Ok(session) => {
             let mut res = StatusCode::CREATED.into_response();
@@ -105,13 +134,26 @@ pub async fn tus_create(
     }
 }
 
+/// Upload sessions belong to the user who created them.
+fn session_denied(state: &AppState, auth: &AuthContext, id: &str) -> Option<Response> {
+    match state.storage.tus_upload_owner(id) {
+        Ok(owner) if owner == auth.user_id || auth.role == UserRole::Admin => None,
+        Ok(_) => Some((StatusCode::NOT_FOUND, "Unknown upload").into_response()),
+        Err(e) => Some(map_storage_error(e)),
+    }
+}
+
 pub async fn tus_head(
     State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
     req_headers: HeaderMap,
 ) -> Response {
     if !valid_tus_version(&req_headers) {
         return unsupported_version();
+    }
+    if let Some(r) = session_denied(&state, &auth, &id) {
+        return r;
     }
 
     match state.storage.get_tus_upload(&id) {
@@ -142,12 +184,16 @@ pub async fn tus_head(
 
 pub async fn tus_patch(
     State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
     req_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     if !valid_tus_version(&req_headers) {
         return unsupported_version();
+    }
+    if let Some(r) = session_denied(&state, &auth, &id) {
+        return r;
     }
 
     let ctype = req_headers
@@ -204,11 +250,15 @@ pub async fn tus_patch(
 
 pub async fn tus_delete(
     State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
     req_headers: HeaderMap,
 ) -> Response {
     if !valid_tus_version(&req_headers) {
         return unsupported_version();
+    }
+    if let Some(r) = session_denied(&state, &auth, &id) {
+        return r;
     }
 
     match state.storage.delete_tus_upload(&id) {

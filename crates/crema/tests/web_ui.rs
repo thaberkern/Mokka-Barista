@@ -52,12 +52,51 @@ async fn start_mock_backends() -> (String, String, String) {
             get(|| async { StatusCode::OK }),
         )
         .route(
-            "/api/admin/users",
-            get(|| async { axum::Json(json!([])) }),
+            "/api/admin/overview",
+            get(|| async {
+                axum::Json(json!({
+                    "users": [
+                        {"id": "admin", "username": "admin", "display_name": "Ada Admin", "email": "ada@example.test",
+                         "role": "admin", "active": true, "lang": "de", "created_at": 1,
+                         "last_seen_at": 0, "storage_bytes": 2048, "has_avatar": false},
+                        {"id": "u-bob", "username": "bob", "display_name": "Bob <Barista>", "email": "bob@example.test",
+                         "role": "user", "active": false, "lang": "en", "created_at": 2,
+                         "last_seen_at": 5, "storage_bytes": 3145728, "has_avatar": true}
+                    ],
+                    "groups": [{"id": "g-1", "name": "Roasters", "members": ["u-bob"], "created_at": 3}],
+                    "spaces": [{"id": "s-1", "name": "Lab", "root_id": "n-lab", "root_path": "/spaces/s-1",
+                                "color": "red;background:url(x)", "owner_id": "admin", "created_at": 4,
+                                "owner_name": "Ada Admin", "storage_bytes": 10,
+                                "members": [{"target_kind": "group", "target_id": "g-1", "name": "Roasters", "permission": "write"}]}]
+                }))
+            }),
         )
         .route(
-            "/api/admin/groups",
-            get(|| async { axum::Json(json!([])) }),
+            "/api/admin/users",
+            post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                if body["username"] == "admin" {
+                    (StatusCode::CONFLICT, "admin".to_string())
+                } else {
+                    (StatusCode::CREATED, "{}".to_string())
+                }
+            }),
+        )
+        .route(
+            "/api/admin/users/{id}",
+            patch(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                if id == "admin" {
+                    (StatusCode::CONFLICT, "cannot_lock_out_self")
+                } else {
+                    (StatusCode::OK, "{}")
+                }
+            })
+            .delete(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                if id == "admin" { (StatusCode::CONFLICT, "last_admin") } else { (StatusCode::NO_CONTENT, "") }
+            }),
+        )
+        .route(
+            "/api/admin/groups/{id}",
+            patch(|| async { (StatusCode::CONFLICT, "Roasters") }),
         )
         .route(
             "/api/shares/{id}",
@@ -119,7 +158,47 @@ async fn start_mock_backends() -> (String, String, String) {
             "/dav/{*path}",
             axum::routing::put(|| async {
                 (StatusCode::CREATED, [("oc-fileid", "new-office-1")], "")
+            })
+            .get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<script>alert(1)</script>") }),
+        )
+        .route(
+            "/tus",
+            post(|headers: axum::http::HeaderMap| async move {
+                // Only the user's own credentials may reach boiler.
+                let basic = headers.get(header::AUTHORIZATION).map(|v| v.to_str().unwrap().starts_with("Basic ")).unwrap_or(false);
+                if !basic || headers.get("upload-metadata").is_none() {
+                    return (StatusCode::FORBIDDEN, axum::http::HeaderMap::new());
+                }
+                let mut h = axum::http::HeaderMap::new();
+                h.insert(header::LOCATION, "http://boiler:8080/tus/up-1".parse().unwrap());
+                h.insert("tus-resumable", "1.0.0".parse().unwrap());
+                (StatusCode::CREATED, h)
             }),
+        )
+        .route(
+            "/tus/{id}",
+            any(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                let offset: usize = headers.get("upload-offset").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+                (StatusCode::NO_CONTENT, [("upload-offset", (offset + body.len()).to_string())])
+            }),
+        )
+        .route(
+            "/api/trash",
+            get(|| async {
+                axum::Json(json!([{ "id": "t-1", "node_id": "n-old", "name": "old <notes>.txt", "original_path": "/docs/old <notes>.txt",
+                    "kind": "file", "size": 2048, "deleted_by": "admin", "deleted_at": 1 }]))
+            })
+            .post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                axum::Json(json!({ "items": [{ "id": "t-2", "name": body["paths"][0].as_str().unwrap().trim_start_matches('/') }], "failed": [] }))
+            })
+            .delete(|| async { axum::Json(json!({ "purged": 1 })) }),
+        )
+        .route("/api/trash/{id}/restore", post(|| async { axum::Json(json!({})) }))
+        .route("/api/trash/{id}", axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/api/me/usage", get(|| async { axum::Json(json!({ "bytes": 4096, "files": 3 })) }))
+        .route(
+            "/api/zip",
+            post(|| async { ([(header::CONTENT_TYPE, "application/zip"), (header::CONTENT_DISPOSITION, "attachment; filename=\"docs.zip\"")], "PK\x03\x04") }),
         )
         .route(
             "/dav/",
@@ -284,8 +363,8 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
         res.into_body().collect().await.unwrap().to_bytes().to_vec(),
     )
     .unwrap();
-    assert!(html.contains("Benutzerverwaltung"));
-    assert!(html.contains("Gruppenverwaltung"));
+    assert!(html.contains("Verwaltung"));
+    assert!(html.contains("Neuer Benutzer"));
 
     // Collabora edit page renders iframe + form POST with access_token
     let res = app
@@ -675,4 +754,159 @@ async fn new_menu_offers_office_formats_and_opens_them_in_collabora() {
     // Plain text file still goes back to the folder.
     let res = post_form(&app, &cookie, "/actions/mkfile", "parent=%2F&name=notes&ext=txt").await;
     assert_eq!(location(&res), "/");
+}
+
+#[tokio::test]
+async fn admin_area_shows_overview_and_reports_action_status() {
+    let (boiler_url, ristretto_url, cupping_url) = start_mock_backends().await;
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url,
+            ristretto_url,
+            cupping_url,
+            boiler_auth_token: "dev-token".to_string(),
+            public_boiler_url: "http://localhost:8080".to_string(),
+        },
+        client: Client::new(),
+    });
+    let cookie = format!("mokka_auth={}", STANDARD.encode("admin:admin"));
+
+    // Users tab: stats, names, badges, lock for the own account, escaping.
+    let html = get_html(&app, &cookie, "/admin").await;
+    assert!(html.contains("class=\"stat-grid\""));
+    assert!(html.contains("3.0 MB"), "total storage");
+    assert!(html.contains("Ada Admin") && html.contains("@bob"));
+    assert!(html.contains("Bob &lt;Barista&gt;") && !html.contains("Bob <Barista>"));
+    assert!(html.contains("data-lock=\"self\""), "own account is locked");
+    assert!(html.contains("/api/avatar/u-bob"));
+    assert!(html.contains("Nie"), "admin never signed in with a password");
+    assert!(html.contains("id=\"m-new\"") && html.contains("name=\"confirm_password\""));
+    assert!(!html.contains("id=\"m-member\""), "group dialogs only on the groups tab");
+
+    // Groups tab: member chips with names, picker with users, no raw IDs as text.
+    let html = get_html(&app, &cookie, "/admin?tab=groups").await;
+    assert!(html.contains("Roasters"));
+    assert!(html.contains("data-members=\"u-bob\""));
+    assert!(html.contains("<span class=\"chip-name\">Bob &lt;Barista&gt;</span>"));
+    assert!(html.contains("id=\"m-member\"") && html.contains("class=\"picker-item\""));
+
+    // Spaces tab: members and a sanitized color.
+    let html = get_html(&app, &cookie, "/admin?tab=spaces").await;
+    assert!(html.contains("Lab") && html.contains("Ada Admin"));
+    assert!(html.contains("· schreiben"));
+    assert!(!html.contains("url(x)") && html.contains("background:#143642"));
+
+    // Status messages.
+    let html = get_html(&app, &cookie, "/admin?tab=users&status=last_admin").await;
+    assert!(html.contains("Mindestens ein aktiver Admin muss erhalten bleiben."));
+
+    // Actions map boiler's answers to ?status=.
+    for (uri, form, expected) in [
+        ("/admin/users", "username=carol&password=longenough1&confirm_password=longenough1&role=user&lang=de", "/admin?tab=users&status=user_created"),
+        ("/admin/users", "username=admin&password=longenough1&confirm_password=longenough1", "/admin?tab=users&status=user_exists"),
+        ("/admin/users", "username=carol&password=short&confirm_password=short", "/admin?tab=users&status=pw_short"),
+        ("/admin/users", "username=carol&password=longenough1&confirm_password=other12345", "/admin?tab=users&status=pw_mismatch"),
+        ("/admin/users", "username=++&password=longenough1", "/admin?tab=users&status=invalid"),
+        ("/admin/users/u-bob/update", "display_name=Bob&email=bob%40x.test&role=user&active=true&lang=en", "/admin?tab=users&status=user_updated"),
+        ("/admin/users/admin/update", "role=user", "/admin?tab=users&status=self_lockout"),
+        ("/admin/users/u-bob/active", "active=true", "/admin?tab=users&status=user_enabled"),
+        ("/admin/users/u-bob/active", "active=false", "/admin?tab=users&status=user_disabled"),
+        ("/admin/users/u-bob/delete", "", "/admin?tab=users&status=user_deleted"),
+        ("/admin/users/admin/delete", "", "/admin?tab=users&status=last_admin"),
+        ("/admin/users/u-bob/password", "password=short&confirm_password=short", "/admin?tab=users&status=pw_short"),
+        ("/admin/groups/g-1/rename", "name=Roasters", "/admin?tab=groups&status=group_exists"),
+        ("/admin/groups/g-1/rename", "name=+", "/admin?tab=groups&status=invalid"),
+    ] {
+        let res = post_form(&app, &cookie, uri, form).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri} {form}");
+        assert_eq!(location(&res), expected, "{uri} {form}");
+    }
+}
+
+#[tokio::test]
+async fn trash_uploads_and_downloads_go_through_crema() {
+    let (boiler_url, ristretto_url, cupping_url) = start_mock_backends().await;
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url,
+            ristretto_url,
+            cupping_url,
+            boiler_auth_token: "dev-token".to_string(),
+            public_boiler_url: "http://localhost:8080".to_string(),
+        },
+        client: Client::new(),
+    });
+    let cookie = format!("mokka_auth={}", STANDARD.encode("admin:admin"));
+    let send = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+
+    // TUS: the Location points back at crema, chunks are forwarded.
+    let res = send(Request::post("/tus").header(header::COOKIE, &cookie).header("tus-resumable", "1.0.0")
+        .header("upload-length", "5").header("upload-metadata", "path L2EudHh0").body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(location(&res), "/tus/up-1");
+    let res = send(Request::patch("/tus/up-1").header(header::COOKIE, &cookie).header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0").header(header::CONTENT_TYPE, "application/offset+octet-stream").body(Body::from("hello")).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(res.headers()["upload-offset"], "5");
+    // Without a session nothing is forwarded (and no service token is used).
+    let res = send(Request::post("/tus").header("tus-resumable", "1.0.0").body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Delete goes to the trash and reports the entry for "undo".
+    let res = send(Request::post("/api/fs/trash").header(header::COOKIE, &cookie).header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"paths":["/latte.png"]}"#)).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["items"][0]["id"], "t-2");
+    let res = send(Request::post("/api/fs/restore").header(header::COOKIE, &cookie).header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"ids":["t-2"]}"#)).unwrap()).await;
+    let body: serde_json::Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["restored"], 1);
+
+    // Trash page: escaped names, restore and a confirmed permanent delete.
+    let html = get_html(&app, &cookie, "/trash").await;
+    assert!(html.contains("old &lt;notes&gt;.txt"));
+    assert!(!html.contains("old <notes>"));
+    assert!(html.contains("action=\"/actions/trash/restore\""));
+    assert!(html.contains("data-purge=\"t-1\""));
+    assert!(html.contains("Papierkorb leeren"));
+    assert!(html.contains("30 Tage"));
+    let res = post_form(&app, &cookie, "/actions/trash/restore", "id=t-1").await;
+    assert_eq!(location(&res), "/trash?status=trash_restored");
+    let res = post_form(&app, &cookie, "/actions/trash/purge", "id=t-1").await;
+    assert_eq!(location(&res), "/trash?status=trash_error");
+    let res = post_form(&app, &cookie, "/actions/trash/empty", "").await;
+    assert_eq!(location(&res), "/trash?status=trash_emptied");
+    let html = get_html(&app, &cookie, "/trash?status=trash_emptied").await;
+    assert!(html.contains("Papierkorb geleert."));
+
+    // The browser page carries upload, trash and preview parts.
+    let html = get_html(&app, &cookie, "/").await;
+    assert!(html.contains("id=\"up-folder\" webkitdirectory"));
+    assert!(html.contains("href=\"/trash\" data-drop-trash"));
+    assert!(html.contains("data-drop=\"/spaces/sp-1\""));
+    assert!(html.contains("id=\"side-usage\""));
+    assert!(html.contains("id=\"pv\""));
+    assert!(html.contains("<html lang=\"de\">"));
+    assert!(html.contains("--ft-doc"));
+
+    // Download: needs a session, streams, can be forced to attachment and
+    // never runs scripts on crema's origin.
+    let res = send(Request::get("/api/download?path=/x.html").body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = send(Request::get("/api/download?path=/x.html&dl=1").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment; filename=\"x.html\""));
+    assert_eq!(res.headers()["content-security-policy"], "sandbox");
+
+    // ZIP and usage.
+    let res = post_form(&app, &cookie, "/api/zip", "paths=%2Fdocs").await;
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "application/zip");
+    let html = get_html(&app, &cookie, "/api/usage").await;
+    assert!(html.contains("4096"));
 }

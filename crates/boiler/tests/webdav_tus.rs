@@ -23,7 +23,7 @@ fn test_app() -> (
         auth_user: "admin".to_string(),
         auth_pass: "secret".to_string(),
         auth_token: "tok123".to_string(),
-        tus_max_size: 1024 * 1024,
+        tus_max_size: 16 * 1024 * 1024,
         ristretto_url: None,
         cupping_url: None,
         collabora_url: None,
@@ -1336,6 +1336,345 @@ async fn wopi_session_checks_access_and_carries_the_real_user() {
     // Eve has no share at all.
     let res = send(session(&file_id, &auth_of("eve"))).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn admin_overview_user_lifecycle_and_lockout_protection() {
+    let dir = std::env::temp_dir().join(format!("mokka_boiler_admin_{}", uuid::Uuid::new_v4()));
+    let config = Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        data_dir: dir.clone(),
+        auth_user: "admin".to_string(),
+        auth_pass: "secret".to_string(),
+        auth_token: "tok123".to_string(),
+        tus_max_size: 1024 * 1024,
+        ristretto_url: None,
+        cupping_url: None,
+        collabora_url: None,
+        wopi_secret: "test-wopi-secret".to_string(),
+        wopi_src_url: "http://boiler:8080".to_string(),
+    };
+    let storage = Storage::open(&config.data_dir).unwrap();
+    storage.ensure_seed_admin("admin", "secret").unwrap();
+    let app = build_router(AppState { config, storage, events: EventDispatcher::new(None, None) });
+    let admin = basic_auth();
+    let send = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let json_req = |method: Method, uri: String, auth: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let body_text = |res: axum::response::Response| async move {
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+    let overview = || async {
+        let res = send(
+            Request::get("/api/admin/overview")
+                .header(header::AUTHORIZATION, basic_auth())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        serde_json::from_str::<serde_json::Value>(&body_text(res).await).unwrap()
+    };
+
+    let ov = overview().await;
+    let admin_id = ov["users"][0]["id"].as_str().unwrap().to_string();
+    assert!(ov["users"][0]["last_seen_at"].as_i64().unwrap() > 0, "sign-in recorded");
+
+    // Admin can't demote or disable themselves, nor delete themselves.
+    for body in [r#"{"role":"user"}"#, r#"{"active":false}"#] {
+        let res = send(json_req(Method::PATCH, format!("/api/admin/users/{admin_id}"), &admin, body.into())).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert_eq!(body_text(res).await, "cannot_lock_out_self");
+    }
+    let res = send(json_req(Method::DELETE, format!("/api/admin/users/{admin_id}"), &admin, String::new())).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Create carol (user) with display name and e-mail; she uploads a file.
+    let res = send(json_req(
+        Method::POST,
+        "/api/admin/users".into(),
+        &admin,
+        r#"{"username":"carol","password":"pw-carol","display_name":"Carol C.","email":"carol@example.test"}"#.into(),
+    ))
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let carol_id = serde_json::from_str::<serde_json::Value>(&body_text(res).await).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let carol = format!("Basic {}", STANDARD.encode("carol:pw-carol"));
+    let res = send(
+        Request::put("/dav/carol-notes.txt")
+            .header(header::AUTHORIZATION, &carol)
+            .body(Body::from("0123456789"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let file_id = res.headers()["oc-fileid"].to_str().unwrap().to_string();
+
+    // Edit display name / e-mail; empty display name is rejected.
+    let res = send(json_req(
+        Method::PATCH,
+        format!("/api/admin/users/{carol_id}"),
+        &admin,
+        r#"{"display_name":"Carol Crema","email":"cc@example.test"}"#.into(),
+    ))
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(json_req(Method::PATCH, format!("/api/admin/users/{carol_id}"), &admin, r#"{"display_name":"  "}"#.into())).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Group: add carol, rename, check overview, space with a group share.
+    let res = send(json_req(Method::POST, "/api/admin/groups".into(), &admin, r#"{"name":"Baristas"}"#.into())).await;
+    let group_id = serde_json::from_str::<serde_json::Value>(&body_text(res).await).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res = send(json_req(
+        Method::POST,
+        format!("/api/admin/groups/{group_id}/members"),
+        &admin,
+        format!(r#"{{"user_id":"{carol_id}"}}"#),
+    ))
+    .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = send(json_req(Method::PATCH, format!("/api/admin/groups/{group_id}"), &admin, r#"{"name":"Roasters"}"#.into())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = send(json_req(Method::POST, "/api/spaces".into(), &admin, r##"{"name":"Lab","color":"#EE7A3C"}"##.into())).await;
+    assert!(res.status().is_success());
+    let space = serde_json::from_str::<serde_json::Value>(&body_text(res).await).unwrap();
+    let root_id = space["root_id"].as_str().unwrap().to_string();
+    let root_path = space["root_path"].as_str().unwrap().to_string();
+    let res = send(json_req(
+        Method::POST,
+        format!("/api/shares/{root_id}"),
+        &admin,
+        format!(r#"{{"target_kind":"group","target_id":"{group_id}","permission":"write"}}"#),
+    ))
+    .await;
+    assert!(res.status().is_success());
+    let res = send(
+        Request::put(format!("/dav{root_path}/plan.txt"))
+            .header(header::AUTHORIZATION, &admin)
+            .body(Body::from("12345"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let ov = overview().await;
+    let carol_row = ov["users"].as_array().unwrap().iter().find(|u| u["id"] == carol_id.as_str()).unwrap();
+    assert_eq!(carol_row["display_name"], "Carol Crema");
+    assert_eq!(carol_row["email"], "cc@example.test");
+    assert_eq!(carol_row["storage_bytes"], 10);
+    assert!(carol_row["last_seen_at"].as_i64().unwrap() > 0);
+    assert_eq!(ov["groups"][0]["name"], "Roasters");
+    let lab = &ov["spaces"][0];
+    assert_eq!(lab["name"], "Lab");
+    assert_eq!(lab["color"], "#EE7A3C");
+    assert_eq!(lab["storage_bytes"], 5);
+    assert_eq!(lab["members"][0]["name"], "Roasters");
+    assert_eq!(lab["members"][0]["permission"], "write");
+
+    // With carol as a second admin, demoting her is fine again.
+    let res = send(json_req(Method::PATCH, format!("/api/admin/users/{carol_id}"), &admin, r#"{"role":"admin"}"#.into())).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(json_req(Method::PATCH, format!("/api/admin/users/{carol_id}"), &admin, r#"{"role":"user"}"#.into())).await;
+    assert_eq!(res.status(), StatusCode::OK, "another admin remains");
+
+    // Delete carol: her file stays and now belongs to the deleting admin.
+    let res = send(json_req(Method::DELETE, format!("/api/admin/users/{carol_id}"), &admin, String::new())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let ov = overview().await;
+    assert_eq!(ov["users"].as_array().unwrap().len(), 1);
+    assert_eq!(ov["groups"][0]["members"].as_array().unwrap().len(), 0);
+    let res = send(
+        Request::get(format!("/api/access/{file_id}"))
+            .header(header::AUTHORIZATION, &admin)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(res.status().is_success(), "file still exists");
+    let res = send(
+        Request::get("/dav/carol-notes.txt")
+            .header(header::AUTHORIZATION, &carol)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "deleted account can't sign in");
+
+    // Delete group: its space share goes away too.
+    let res = send(json_req(Method::DELETE, format!("/api/admin/groups/{group_id}"), &admin, String::new())).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let ov = overview().await;
+    assert!(ov["groups"].as_array().unwrap().is_empty());
+    assert!(ov["spaces"][0]["members"].as_array().unwrap().is_empty());
+
+    // Non-admins can't read the overview.
+    let res = send(json_req(Method::POST, "/api/admin/users".into(), &admin, r#"{"username":"dave","password":"pw-dave"}"#.into())).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = send(
+        Request::get("/api/admin/overview")
+            .header(header::AUTHORIZATION, format!("Basic {}", STANDARD.encode("dave:pw-dave")))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn call(app: &axum::Router, method: Method, uri: &str, auth: &str, body: Body) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, auth);
+    if uri.starts_with("/api/") {
+        req = req.header(header::CONTENT_TYPE, "application/json");
+    }
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    (status, headers, res.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+#[tokio::test]
+async fn trash_restore_zip_and_tus_ownership() {
+    let (app, dir, mut events) = test_app();
+    let admin = basic_auth();
+    let put = |p: &'static str, body: &'static str| (Method::PUT, p, body);
+    for (m, p, b) in [
+        (Method::from_bytes(b"MKCOL").unwrap(), "/dav/docs", ""),
+        (Method::from_bytes(b"MKCOL").unwrap(), "/dav/docs/a_b", ""),
+        (Method::from_bytes(b"MKCOL").unwrap(), "/dav/docs/axb", ""),
+    ] {
+        assert_eq!(call(&app, m, p, &admin, Body::from(b)).await.0, StatusCode::CREATED);
+    }
+    for (m, p, b) in [put("/dav/docs/a_b/x.txt", "xx"), put("/dav/docs/axb/y.txt", "yyy"), put("/dav/n.txt", "n")] {
+        assert_eq!(call(&app, m, p, &admin, Body::from(b)).await.0, StatusCode::CREATED);
+    }
+    while events.try_recv().is_ok() {}
+
+    // Trash a folder whose name contains "_": the sibling "axb" must survive.
+    let (st, _, body) = call(&app, Method::POST, "/api/trash", &admin, Body::from(r#"{"paths":["/docs/a_b","/","/spaces"]}"#)).await;
+    assert_eq!(st, StatusCode::OK);
+    let res: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(res["items"].as_array().unwrap().len(), 1);
+    assert_eq!(res["failed"].as_array().unwrap().len(), 2, "root and /spaces are protected");
+    let trash_id = res["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(res["items"][0]["size"], 2);
+    assert!(matches!(events.try_recv(), Ok(JobEvent::FileDeleted { .. })));
+    assert_eq!(call(&app, Method::GET, "/dav/docs/axb/y.txt", &admin, Body::empty()).await.0, StatusCode::OK);
+    assert_eq!(call(&app, Method::GET, "/dav/docs/a_b/x.txt", &admin, Body::empty()).await.0, StatusCode::NOT_FOUND);
+
+    // The trash is invisible to WebDAV.
+    let (_, _, listing) = call(&app, Method::from_bytes(b"PROPFIND").unwrap(), "/dav/", &admin, Body::empty()).await;
+    assert!(!String::from_utf8_lossy(&listing).contains(".trash"));
+    assert_eq!(call(&app, Method::from_bytes(b"PROPFIND").unwrap(), "/dav/.trash", &admin, Body::empty()).await.0, StatusCode::NOT_FOUND);
+
+    let (_, _, body) = call(&app, Method::GET, "/api/trash", &admin, Body::empty()).await;
+    let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list[0]["original_path"], "/docs/a_b");
+
+    // Restore puts it back with its content.
+    let (st, _, _) = call(&app, Method::POST, &format!("/api/trash/{trash_id}/restore"), &admin, Body::empty()).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, b) = call(&app, Method::GET, "/dav/docs/a_b/x.txt", &admin, Body::empty()).await;
+    assert_eq!((st, b.as_slice()), (StatusCode::OK, b"xx".as_slice()));
+    assert!(matches!(events.try_recv(), Ok(JobEvent::FileUpserted { .. })));
+
+    // Name clash on restore: "n (1).txt".
+    let (_, _, body) = call(&app, Method::POST, "/api/trash", &admin, Body::from(r#"{"paths":["/n.txt"]}"#)).await;
+    let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&app, Method::PUT, "/dav/n.txt", &admin, Body::from("new")).await.0, StatusCode::CREATED);
+    let (_, _, body) = call(&app, Method::POST, &format!("/api/trash/{id}/restore"), &admin, Body::empty()).await;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["path"], "/n (1).txt");
+
+    // Purge one item, then empty the rest.
+    let (_, _, body) = call(&app, Method::POST, "/api/trash", &admin, Body::from(r#"{"paths":["/n (1).txt","/docs/axb"]}"#)).await;
+    let items = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"].clone();
+    let first = items[0]["id"].as_str().unwrap();
+    assert_eq!(call(&app, Method::DELETE, &format!("/api/trash/{first}"), &admin, Body::empty()).await.0, StatusCode::NO_CONTENT);
+    let (_, _, body) = call(&app, Method::DELETE, "/api/trash", &admin, Body::empty()).await;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["purged"], 1);
+    let (_, _, body) = call(&app, Method::GET, "/api/trash", &admin, Body::empty()).await;
+    assert_eq!(body, b"[]");
+
+    // ZIP of a folder.
+    let (st, h, zip) = call(&app, Method::POST, "/api/zip", &admin, Body::from(r#"{"paths":["/docs"]}"#)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h[header::CONTENT_TYPE], "application/zip");
+    assert!(h[header::CONTENT_DISPOSITION].to_str().unwrap().contains("docs.zip"));
+    assert_eq!(&zip[..2], b"PK");
+    assert!(String::from_utf8_lossy(&zip).contains("docs/a_b/x.txt"));
+
+    // TUS: sessions belong to their creator, finished files too.
+    let bearer = "Bearer tok123";
+    for u in ["carol", "dave"] {
+        let body = format!(r#"{{"username":"{u}","password":"pw-{u}-123"}}"#);
+        assert_eq!(call(&app, Method::POST, "/api/admin/users", bearer, Body::from(body)).await.0, StatusCode::CREATED);
+    }
+    let carol = format!("Basic {}", STANDARD.encode("carol:pw-carol-123"));
+    let dave = format!("Basic {}", STANDARD.encode("dave:pw-dave-123"));
+    // A chunk above axum's default body limit of 2 MB.
+    let big = vec![7u8; 3 * 1024 * 1024];
+    let meta_big = format!("path {}", STANDARD.encode("/big.bin"));
+    let res = app.clone().oneshot(Request::post("/tus").header(header::AUTHORIZATION, &admin)
+        .header("tus-resumable", TUS_PROTOCOL_VERSION).header("upload-length", big.len().to_string())
+        .header("upload-metadata", meta_big).body(Body::empty()).unwrap()).await.unwrap();
+    let big_loc = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+    let res = app.clone().oneshot(Request::builder().method(Method::PATCH).uri(&big_loc).header(header::AUTHORIZATION, &admin)
+        .header("tus-resumable", TUS_PROTOCOL_VERSION).header(header::CONTENT_TYPE, "application/offset+octet-stream")
+        .header("upload-offset", "0").body(Body::from(big)).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let meta = format!("path {}", STANDARD.encode("/carol.bin"));
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/tus")
+                .header(header::AUTHORIZATION, &carol)
+                .header("tus-resumable", TUS_PROTOCOL_VERSION)
+                .header("upload-length", "4")
+                .header("upload-metadata", meta)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let loc = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+    let patch = |auth: String| {
+        Request::builder()
+            .method(Method::PATCH)
+            .uri(&loc)
+            .header(header::AUTHORIZATION, auth)
+            .header("tus-resumable", TUS_PROTOCOL_VERSION)
+            .header(header::CONTENT_TYPE, "application/offset+octet-stream")
+            .header("upload-offset", "0")
+            .body(Body::from("abcd"))
+            .unwrap()
+    };
+    assert_eq!(app.clone().oneshot(patch(dave.clone())).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(patch(carol.clone())).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let (_, _, body) = call(&app, Method::GET, "/api/me/usage", &carol, Body::empty()).await;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["bytes"], 4, "carol owns the upload");
+    // dave may not trash carol's file.
+    let (st, _, _) = call(&app, Method::POST, "/api/trash", &dave, Body::from(r#"{"paths":["/carol.bin"]}"#)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
 
     let _ = std::fs::remove_dir_all(dir);
 }

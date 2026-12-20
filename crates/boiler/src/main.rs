@@ -28,6 +28,26 @@ async fn main() {
     }
     let bind_addr = config.bind_addr.clone();
 
+    // Purge trash items older than the retention period, now and every 6 h.
+    let janitor = storage.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+        loop {
+            tick.tick().await;
+            let cutoff = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+                - mokkabarista_boiler::storage::TRASH_RETENTION_SECS;
+            let store = janitor.clone();
+            if let Ok(Ok(n)) = tokio::task::spawn_blocking(move || store.purge_expired_trash(cutoff)).await {
+                if n > 0 {
+                    println!("trash: purged {n} expired item(s)");
+                }
+            }
+        }
+    });
+
     let app = build_router(AppState {
         config,
         storage,

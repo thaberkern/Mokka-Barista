@@ -25,6 +25,10 @@ pub async fn handle_dav(State(state): State<AppState>, req: Request<axum::body::
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
+    // The trash is managed through /api/trash only.
+    if crate::storage::normalize_path(&rel_path).is_ok_and(|p| crate::storage::is_trash_path(&p)) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
 
     match method.as_str() {
         "OPTIONS" => {
@@ -639,7 +643,9 @@ fn parse_destination(raw_dest: &str, mount_prefix: &str) -> Option<String> {
         let (_, rel) = split_dav_mount(path_part);
         rel
     };
-    dav_path::decode_path(&raw_rel).ok()
+    dav_path::decode_path(&raw_rel)
+        .ok()
+        .filter(|p| !crate::storage::normalize_path(p).is_ok_and(|n| crate::storage::is_trash_path(&n)))
 }
 
 fn build_multistatus_xml(mount_prefix: &str, nodes: &[NodeMetadata]) -> String {

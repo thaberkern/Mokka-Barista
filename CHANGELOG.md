@@ -11,6 +11,85 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-crema] - 0.19.0 (2026-12-20)
+### Added
+- **Uploads mit Fortschritt**: „Hochladen“ bietet **Dateien** und **Ordner**. Ein schwebendes Upload-Fenster zeigt jede Datei mit Fortschritt, Gesamtfortschritt, Abbrechen und Erneut-Versuchen. Die Liste aktualisiert sich ohne Neuladen der Seite.
+- **Große Dateien**: Uploads laufen in 8-MB-Stücken per TUS über den neuen Proxy `/tus` an boiler (mit den Rechten des angemeldeten Benutzers). Abgebrochene Übertragungen setzen beim erneuten Versuch an der letzten Stelle fort.
+- **Ordner hochladen** über den Dialog oder per Drag & Drop. Die Ordnerstruktur bleibt erhalten, auch leere Unterordner (`POST /api/fs/mkdirs`).
+- **Konfliktdialog**, wenn ein Name schon existiert: *Ersetzen*, *Beide behalten* („name (1).txt“) oder *Überspringen*, auf Wunsch für alle weiteren Konflikte.
+- **Ablegen-Hinweis** beim Ziehen von Dateien: „Hier ablegen, um nach *Ordner* hochzuladen“. Das Ziel kann auch ein Ordner in der Liste, ein Space in der Seitenleiste oder ein Pfadteil oben sein.
+- **Papierkorb** (`/trash`) in der Seitenleiste: Wiederherstellen, endgültig löschen und Papierkorb leeren, jeweils mit Bestätigung. Löschen im Browser verschiebt in den Papierkorb und zeigt „N Elemente gelöscht · **Rückgängig**“.
+- **Vorschau** als Overlay für Bilder, PDF, Video, Audio, Text und Markdown, mit ←/→ zwischen den Dateien des Ordners. Daneben stehen Details sowie Herunterladen, Teilen und Öffnen in Collabora bzw. im Editor.
+- **Mehrfachauswahl** mit Leiste oben: Anzahl, ZIP-Download, Verschieben, Kopieren, Favorit, Löschen. Verschieben und Kopieren öffnen einen **Ordnerbaum** mit persönlichen Dateien und allen Spaces. Einträge lassen sich auch per Drag & Drop auf Ordner, Spaces und den Papierkorb ziehen (mit Alt/Strg: kopieren).
+- **Tastatur**: Pfeiltasten, Pos1/Ende, Leertaste, Umschalt-Auswahl, Strg/⌘+A, Enter (öffnen), Entf (Papierkorb), F2 (umbenennen) und Esc.
+- **Rechtsklick** öffnet das Kontextmenü an der Mausposition.
+- **Sortierung** nach Name, Größe, Änderungsdatum oder Typ, in Liste und Kacheln, dauerhaft gemerkt. **Filter** nach Typ: Ordner, Bilder, Dokumente, PDFs, Audio & Video, Archive, Sonstige.
+- **Speicherverbrauch** des eigenen Kontos unten in der Seitenleiste.
+### Changed
+- **Ruhigere Liste**: Info und Teilen erscheinen nur beim Überfahren der Zeile. Teilen steht zusätzlich im ⋮-Menü, ebenso Vorschau, Herunterladen bzw. „Als ZIP laden“ und Details.
+- Änderungszeiten sind relativ („vor 3 Std.“), das genaue Datum steht im Tooltip.
+- Leere Ordner haben einen eigenen Zustand mit Knöpfen zum Hochladen.
+- **Kacheln**: Ordner als breite Kacheln vor den Dateien. Dateien erhalten farbige Typ-Symbole mit Endung. Lange Namen werden auf zwei Zeilen gekürzt.
+- **Mobil**: Name einzeilig mit Auslassung und Größe/Datum darunter, nur das ⋮-Menü, ein schwebender „+“-Knopf für Hochladen und Neu. Tippen öffnet direkt.
+- Der Browser ist in ein eigenes Modul `ui/browser.rs` (mit `browser.css` und `browser.js`) umgezogen.
+### Fixed
+- Umbenennen und Verschieben überschrieben stillschweigend ein gleichnamiges Element am Ziel. Jetzt schlägt die Aktion fehl und wird gemeldet.
+- Downloads werden gestreamt statt vollständig im Speicher von crema gepuffert. `?dl=1` erzwingt einen echten Download mit Dateinamen.
+### Security
+- `/api/download` lieferte ohne Anmeldung jede Datei mit dem Service-Token von boiler aus. Jetzt ist eine Sitzung nötig (`401` sonst).
+- Heruntergeladene Dateien (außer PDF) tragen `Content-Security-Policy: sandbox`: Eine hochgeladene HTML- oder SVG-Datei führt beim direkten Öffnen kein Skript auf crema's Ursprung aus.
+
+## [mokkabarista-boiler] - 0.10.0 (2026-12-20)
+### Added
+- **Papierkorb**: `POST /api/trash` (`{paths}`) verschiebt nach `/.trash/{id}` statt zu löschen. Weitere Endpunkte:
+  - `GET /api/trash` listet die eigenen Einträge.
+  - `POST /api/trash/{id}/restore` stellt am alten Ort wieder her. Fehlt der Ordner, geht es in die persönliche Wurzel; bei Namensgleichheit wird „name (1)“ vergeben.
+  - `DELETE /api/trash/{id}` löscht endgültig, `DELETE /api/trash` leert den Papierkorb.
+  - Einträge werden nach 30 Tagen automatisch entfernt (Prüfung alle 6 Stunden).
+  - Der Papierkorb ist in WebDAV, Suche, Thumbnails, Favoriten und Freigaben unsichtbar.
+  - Die Wurzel, `/spaces` und Space-Wurzeln lassen sich nicht in den Papierkorb legen.
+- **ZIP-Download** `POST /api/zip` (`{paths}`): mehrere Dateien und Ordner als ein Archiv. Leserecht wird je Element geprüft. Bereits komprimierte Formate werden nur gespeichert, nicht erneut komprimiert. Das Archiv wird gestreamt.
+- `GET /api/me/usage`: belegter Speicher und Anzahl eigener Dateien.
+### Changed
+- TUS-Uploads landen als Datei des hochladenden Benutzers, statt „admin“ zu gehören. Fertige Uploads werden verschoben statt komplett in den Arbeitsspeicher gelesen.
+- `TUS_MAX_SIZE` ist standardmäßig 10 GiB (bisher 100 MB).
+- Ein TUS-`PATCH` darf bis zu 256 MB groß sein. Bisher galt das Standardlimit von axum (2 MB), so dass größere Upload-Stücke abgewiesen wurden.
+### Fixed
+- **Datenverlust durch `_` in Namen**: Löschen und Verschieben eines Ordners suchten die Unterelemente per `LIKE 'pfad/%'`. Dabei steht `_` für ein beliebiges Zeichen, so dass etwa das Löschen von `/a_b` auch Inhalte von `/axb` erfasste. Die Abfragen vergleichen jetzt exakt per Präfix.
+### Security
+- **TUS prüft Rechte**: Ein neuer Upload braucht Schreibrecht auf den Zielordner (wie ein WebDAV-`PUT`). Fortsetzen, Status und Abbruch einer Upload-Sitzung sind nur dem Benutzer erlaubt, der sie begonnen hat.
+
+## [mokkabarista-core] - 0.8.0 (2026-12-20)
+### Added
+- Modell `TrashEntry` für Papierkorb-Einträge.
+
+## [mokkabarista-crema] - 0.18.0 (2026-12-20)
+### Changed
+- **Verwaltung neu gestaltet** im Stil von Profil und Einstellungen: Seitenkopf, vier Kennzahlen (Benutzer, Gruppen, Spaces, belegter Speicher) und Reiter für **Benutzer**, **Gruppen** und **Spaces**. Alle Texte sind übersetzt (`AdminTexts` in `i18n.rs`).
+- **Benutzerliste**: eine schlanke Zeile pro Benutzer mit Avatar, Anzeigename, `@benutzername` und E-Mail, Badges für Rolle, Status und Sprache, „Zuletzt aktiv“ und Speicherverbrauch. Aktionen stecken in einem ⋮-Menü (Bearbeiten, Passwort zurücksetzen, Deaktivieren/Aktivieren, Löschen) statt in Auswahllisten und Passwortfeldern in jeder Zeile. Suchfeld über der Liste; auf dem Handy werden die Zeilen zu Karten.
+- **Dialoge**: Benutzer anlegen (mit Anzeigename, E-Mail, Passwort-Wiederholung, Passwort-Generator, Rolle und Sprache als Kacheln), Benutzer bearbeiten (inkl. Konto-aktiv-Schalter), Passwort zurücksetzen und Löschen mit Bestätigung, die erklärt, was mit Dateien, Freigaben und Gruppen passiert.
+- **Gruppen** als Karten mit Mitgliedern als Namens-Chips (Entfernen per ×). Mitglieder werden über eine durchsuchbare Benutzerauswahl hinzugefügt statt über die Eingabe von Benutzer-IDs. Gruppen lassen sich umbenennen und löschen. Leere Zustände mit Hinweis und Aktion.
+- **Spaces-Übersicht**: alle Spaces mit Farbe, Besitzer, Mitgliedern (Benutzer/Gruppe mit Lese-/Schreibrecht), Speicher und Link zum Öffnen.
+- Jede Aktion meldet ihr Ergebnis über `?status=` (z. B. „Benutzername bereits vergeben“, „Mindestens ein aktiver Admin muss erhalten bleiben“). Die Meldung entfernt beim Ausblenden nur noch den `status`-Parameter aus der Adresse, andere Parameter wie `tab` bleiben.
+- Eigenes Konto und letzter aktiver Admin: Deaktivieren, Löschen und Rollenwechsel sind ausgegraut und erklärt.
+### Fixed
+- Die Eingabefelder „Benutzername“ und „Gruppenname“ waren ungestylt; E-Mail-Felder erhalten jetzt ebenfalls das gemeinsame Feld-Design.
+- Größenangaben über 1 GB werden in GB statt in sehr großen MB-Werten angezeigt.
+
+## [mokkabarista-boiler] - 0.9.0 (2026-12-20)
+### Added
+- `GET /api/admin/overview`: Benutzer mit letzter Aktivität, Speicherverbrauch und Avatar-Kennung, Gruppen sowie Spaces mit Besitzername, Mitgliedern (Freigaben auf den Space-Ordner) und Speicherverbrauch in einer Antwort.
+- `DELETE /api/admin/users/{id}`: löscht ein Konto. Dateien und Spaces gehen an den löschenden Admin über, Freigaben an das Konto, Gruppenmitgliedschaften, Favoriten und Avatar werden entfernt.
+- `PATCH /api/admin/users/{id}` akzeptiert zusätzlich `display_name` und `email`.
+- `PATCH /api/admin/groups/{id}` (umbenennen) und `DELETE /api/admin/groups/{id}` (löscht auch Mitgliedschaften und Freigaben an die Gruppe).
+- Neue Spalte `users.last_seen_at`: wird bei erfolgreicher Passwort-Anmeldung gesetzt, höchstens einmal pro Minute.
+### Security
+- **Schutz vor dem Aussperren**: Admins können sich nicht selbst herabstufen, deaktivieren oder löschen (`409 cannot_lock_out_self`), und der letzte aktive Admin bleibt erhalten (`409 last_admin`).
+
+## [mokkabarista-core] - 0.7.0 (2026-12-20)
+### Added
+- Modelle `AdminOverview`, `AdminUserSummary`, `AdminSpaceSummary` und `SpaceMember` für die Verwaltungsübersicht.
+
 ## [mokkabarista-crema] - 0.17.0 (2026-12-20)
 ### Changed
 - **Office-Editor im Vollbild**: Collabora füllt beim Öffnen einer Office-Datei das ganze Browserfenster, ohne Seitenleiste, Suchleiste und Rahmen. Zurück in den Ordner geht es über den Schließen-Knopf (×) in der Collabora-Leiste (`UI_Close` per `postMessage`). Während Collabora lädt, zeigt die Seite Dateiname, Ladeanzeige und einen Zurück-Link.

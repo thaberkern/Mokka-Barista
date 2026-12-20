@@ -22,11 +22,11 @@
 
 - **Your files, your server** — personal files, shared **Spaces** with custom colors, **Favorites**, and sharing with individual users or groups.
 - **Works with existing clients** — WebDAV (`PROPFIND`, ranges, `If-Match`/`If-None-Match`, `MOVE`/`COPY`, …), OpenCloud chunked uploads, TUS resumable uploads and OCS/LibreGraph endpoints, so standard WebDAV and OpenCloud-style clients can connect.
-- **Modern web interface** — list and thumbnail grid views, drag-and-drop upload, bulk actions, a details sidebar, inline previews, and light/dark mode. Available in English and German.
+- **Modern web interface** — list and grid views with sorting and type filters, resumable uploads of files and whole folders (drag and drop, progress, conflict handling), a trash with undo, a preview overlay for images, PDFs, media, text and Markdown, bulk actions with ZIP download, keyboard shortcuts, and light/dark mode. Available in English and German.
 - **Built-in editors** — edit text and Markdown files (syntax or WYSIWYG mode) in the browser; create and edit office documents (ODF, Word, Excel, PowerPoint, RTF, CSV) with **Collabora Online** via WOPI.
 - **Thumbnails** for images and PDFs, rendered by [imagor](https://github.com/cshum/imagor) and cached.
 - **Full-text search** across file names and text content, powered by [tantivy](https://github.com/quickwit-oss/tantivy).
-- **Multi-user** — Argon2id password hashing, admin area for users and groups, and role-based access.
+- **Multi-user** — Argon2id password hashing, role-based access, and an admin area for users, groups and spaces (activity, storage use, lockout protection).
 - **Desktop sync** — `drip`, a small CLI/daemon that syncs a local folder in both directions with conflict handling.
 
 ## Screenshots

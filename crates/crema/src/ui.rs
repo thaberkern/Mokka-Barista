@@ -1,15 +1,18 @@
 use std::collections::HashSet;
 
 use mokkabarista_core::{
-    model::{GroupInfo, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
+    model::{AdminOverview, AdminUserSummary, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
     wopi::{WopiSessionResponse, is_supported_office_file},
 };
 
 use crate::{
     MeInfo, SearchResponse, ShareTargets, SharedItem,
     dav_client::DavEntry,
-    i18n::{Lang, Texts, t},
+    i18n::{AdminTexts, Lang, Texts, admin_t, browser_text, t},
 };
+
+mod browser;
+pub use browser::render_trash_html;
 
 // Farbschema „Harbor Mint“ (übernommen aus StockHarbor, docs/BRAND.md dort).
 // Semantische Tokens; Dark Mode tauscht nur die Werte. Die --oc-* Namen bleiben als Aliase,
@@ -481,7 +484,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 .modal-card h3 { margin-top: 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1rem; }
 
-input[type="text"], input[type="password"], input[type="file"], input[type="search"], select, textarea, .oc-input {
+input[type="text"], input[type="password"], input[type="email"], input[type="file"], input[type="search"], select, textarea, .oc-input {
   padding: .5rem .75rem;
   border-radius: 8px;
   border: 1px solid var(--border-strong);
@@ -491,7 +494,7 @@ input[type="text"], input[type="password"], input[type="file"], input[type="sear
   font-size: .875rem;
   transition: border-color .15s, box-shadow .15s;
 }
-input[type="text"]:focus, input[type="password"]:focus, select:focus, textarea:focus, .oc-input:focus {
+input[type="text"]:focus, input[type="password"]:focus, input[type="email"]:focus, input[type="search"]:focus, select:focus, textarea:focus, .oc-input:focus {
   outline: none;
   border-color: var(--accent-strong);
   box-shadow: var(--focus-ring);
@@ -797,6 +800,179 @@ iframe { width: 100%; height: 78vh; border: 1px solid var(--border); border-radi
   #file-table th:nth-child(3), #file-table td:nth-child(3) { display: none; }
   .breadcrumbs { font-size: 1.25rem; }
 }
+
+/* ---------- Verwaltung ---------- */
+.admin-page { max-width: 1080px; }
+.admin-page [hidden] { display: none !important; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-bottom: 1.5rem; }
+.stat-card {
+  display: flex; flex-direction: column; gap: .15rem; padding: .9rem 1rem;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2);
+}
+.stat-head { display: flex; align-items: center; justify-content: space-between; font-size: .78rem; font-weight: 500; color: var(--muted); }
+.stat-head svg { color: var(--accent-text); }
+.stat-value { font-size: 1.45rem; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.stat-sub { font-size: .75rem; color: var(--muted); }
+.tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; overflow-x: auto; }
+.tab {
+  display: inline-flex; align-items: center; gap: .45rem; padding: .6rem .85rem; margin-bottom: -1px;
+  border-bottom: 2px solid transparent; color: var(--muted); font-size: .875rem; font-weight: 500; white-space: nowrap;
+}
+.tab:hover { color: var(--foreground); text-decoration: none; }
+.tab.active { color: var(--foreground); border-bottom-color: var(--accent-strong); }
+.tab .count {
+  font-size: .7rem; font-weight: 600; padding: .05rem .45rem; border-radius: 9999px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+}
+.tab.active .count { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+.admin-toolbar { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-bottom: .9rem; }
+.search-input { position: relative; display: flex; flex: 1; min-width: 200px; }
+.search-input svg { position: absolute; left: .7rem; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.search-input input { width: 100%; padding-left: 2.1rem; }
+.admin-toolbar .btn-primary { margin-left: auto; }
+.user-list { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.user-row {
+  display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .8fr) 36px;
+  align-items: center; gap: 1rem; padding: .75rem 1rem; border-top: 1px solid var(--border);
+}
+.user-row:first-child { border-top: none; }
+.user-row.head {
+  padding: .55rem 1rem; background: var(--surface-2); border-radius: 14px 14px 0 0;
+  font-size: .7rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+}
+.user-row.is-off .user-ident .avatar { filter: grayscale(1); opacity: .55; }
+.user-row.is-off .user-name { color: var(--muted); }
+.user-ident { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.user-ident .avatar, .chip .avatar, .picker-item .avatar { cursor: default; flex-shrink: 0; box-shadow: none; }
+.user-text { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.user-name { display: flex; align-items: center; gap: .4rem; font-size: .9rem; font-weight: 600; min-width: 0; }
+.user-name .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-sub { font-size: .78rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badges { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.status-dot { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; color: var(--muted); }
+.status-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
+.status-dot.on { color: var(--foreground); }
+.status-dot.on::before { background: var(--accent-strong); box-shadow: 0 0 0 3px var(--accent-soft); }
+.cell-muted { font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cell-label { display: none; }
+.c-menu { justify-self: end; }
+.dropdown-menu form { margin: 0; display: flex; }
+.menu-item.danger { color: var(--neg); }
+.menu-item.danger:hover { background: var(--neg-soft); }
+.menu-item:disabled { opacity: .45; cursor: not-allowed; }
+.menu-item:disabled:hover { background: transparent; }
+.menu-sep { height: 1px; background: var(--border); margin: .25rem .2rem; }
+.menu-note { display: flex; gap: .45rem; align-items: flex-start; padding: .45rem .7rem .3rem; font-size: .75rem; line-height: 1.4; color: var(--muted); max-width: 260px; }
+.menu-note svg { flex-shrink: 0; margin-top: 1px; }
+.list-empty { padding: 1.5rem 1rem; text-align: center; font-size: .875rem; color: var(--muted); }
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: .35rem;
+  padding: 2.5rem 1rem; border: 1px dashed var(--border-strong); border-radius: 14px; color: var(--muted);
+}
+.empty-state h3 { margin: .35rem 0 0; font-size: 1rem; color: var(--foreground); }
+.empty-state p { margin: 0 0 .75rem; max-width: 400px; font-size: .85rem; line-height: 1.5; }
+.icon-tile {
+  width: 40px; height: 40px; border-radius: 11px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent-text);
+}
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: .9rem; }
+.admin-card {
+  display: flex; flex-direction: column; gap: .85rem; padding: 1rem;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface);
+}
+.admin-card-head { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.admin-card-head .user-text { flex: 1; }
+.admin-card-head .title { font-size: .95rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chip {
+  display: inline-flex; align-items: center; gap: .4rem; max-width: 100%;
+  padding: .2rem .55rem .2rem .25rem; border: 1px solid var(--border); border-radius: 9999px;
+  background: var(--surface-2); font-size: .8rem;
+}
+.chip.has-x { padding-right: .2rem; }
+.chip .avatar { width: 22px; height: 22px; font-size: .58rem; }
+.chip .chip-ic { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 9999px; background: var(--surface); color: var(--muted); }
+.chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip .perm { font-size: .7rem; color: var(--muted); }
+.chip form { margin: 0; display: inline-flex; }
+.chip-x {
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 9999px; background: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); font-size: 1rem; line-height: 1; cursor: pointer;
+}
+.chip-x:hover { background: var(--neg-soft); color: var(--neg); }
+.card-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap;
+  margin-top: auto; padding-top: .75rem; border-top: 1px solid var(--border); font-size: .8rem; color: var(--muted);
+}
+.btn-sm { padding: .35rem .7rem; font-size: .8rem; }
+.modal-card.wide { max-width: 540px; }
+.modal-card form { display: flex; flex-direction: column; gap: .9rem; margin: 0; }
+.modal-card .modal-desc { margin: -.35rem 0 .9rem; font-size: .875rem; line-height: 1.5; color: var(--muted); }
+.modal-card .modal-actions { margin-top: .25rem; }
+.modal-card { max-height: calc(100vh - 2rem); overflow-y: auto; }
+.field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.field-label .opt { font-weight: 400; color: var(--muted); }
+.pw-row { display: flex; gap: .5rem; }
+.pw-row .pw-field { flex: 1; }
+.pw-row .pw-field input { width: 100%; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.choice:has(input:checked) { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent-strong); background: var(--accent-soft); }
+.choice:has(input:checked) .choice-check { visibility: visible; }
+.choice:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.choice:has(input:disabled) { opacity: .55; cursor: not-allowed; }
+.choice-text { display: flex; flex-direction: column; gap: .1rem; flex: 1; min-width: 0; }
+.choice-text .hint { font-weight: 400; }
+.choice-ic { color: var(--muted); display: inline-flex; }
+.switch-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: .7rem .8rem; border: 1px solid var(--border-strong); border-radius: 12px; cursor: pointer;
+}
+.switch-row .choice-text { gap: .15rem; }
+.switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; margin: 0;
+  width: 38px; height: 22px; border-radius: 9999px; background: var(--border-strong); cursor: pointer; transition: background-color .15s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s;
+}
+.switch:checked { background: var(--accent-strong); }
+.switch:checked::after { transform: translateX(16px); }
+.switch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.switch:disabled { opacity: .5; cursor: not-allowed; }
+.locked-note {
+  display: flex; gap: .5rem; align-items: flex-start; padding: .6rem .75rem;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2);
+  font-size: .8rem; line-height: 1.45; color: var(--muted);
+}
+.locked-note svg { flex-shrink: 0; margin-top: 1px; }
+.picker-list { display: flex; flex-direction: column; gap: .1rem; max-height: 300px; overflow-y: auto; margin: .6rem 0 0; }
+.picker-item {
+  display: flex; align-items: center; gap: .65rem; width: 100%; padding: .45rem .55rem;
+  border: none; border-radius: 10px; background: transparent; color: var(--foreground);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.picker-item:hover, .picker-item:focus-visible { background: var(--hover); outline: none; }
+.picker-item .avatar { width: 30px; height: 30px; font-size: .68rem; }
+.picker-item .picker-add { margin-left: auto; color: var(--accent-text); display: inline-flex; }
+@media (max-width: 900px) {
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .user-row.head { display: none; }
+  .user-row { display: flex; flex-wrap: wrap; gap: .45rem .9rem; }
+  .user-row .c-ident { flex: 1 1 calc(100% - 52px); order: 0; }
+  .user-row .c-menu { order: 1; }
+  .user-row .c-role { order: 2; flex-basis: 100%; padding-left: calc(36px + .75rem); }
+  .user-row .c-seen, .user-row .c-store { order: 3; padding-left: calc(36px + .75rem); }
+  .user-row .c-store { padding-left: 0; }
+  .cell-label { display: inline; margin-right: .3rem; }
+  .field-row { grid-template-columns: 1fr; }
+  .admin-toolbar .btn-primary { margin-left: 0; }
+  .card-grid { grid-template-columns: 1fr; }
+}
 "#;
 
 pub const LOGO_SVG: &str = include_str!("../assets/brand/mokka-mark.svg");
@@ -836,6 +1012,14 @@ const MONITOR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const SIDEBAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>"##;
 const CODE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>"##;
 const WYSIWYG_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+const PLUS_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>"##;
+const USERS_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>"##;
+const KEY_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>"##;
+const POWER_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>"##;
+const LOCK_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##;
+const LAYERS_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>"##;
+const DRIVE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg>"##;
+const SPARK_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>"##;
 const MORE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>"##;
 const LIST_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>"##;
 const OFFICE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><polyline points="14 3 14 8 19 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>"##;
@@ -985,6 +1169,17 @@ fn shell_page(
         let files_act = if active_nav == "files" { "active" } else { "" };
         let fav_act = if active_nav == "favorites" { "active" } else { "" };
         let shared_act = if active_nav == "shared" { "active" } else { "" };
+        let trash_act = if active_nav == "trash" { "active" } else { "" };
+        let trash_label = browser_text(lang, "trash");
+        let trash_icon = browser::TRASH_NAV_ICON_SVG;
+        let usage_html = format!(
+            "<div class=\"side-usage\" id=\"side-usage\" hidden data-tpl=\"{}\" data-lang=\"{}\">\
+               <div class=\"su-head\">{DRIVE_ICON_SVG}<span>{}</span></div><div class=\"su-text\" id=\"su-text\"></div>\
+             </div>",
+            html_escape(browser_text(lang, "storage_used")),
+            lang.code(),
+            browser_text(lang, "storage"),
+        );
         let settings_nav_act = if active_nav == "settings" { " active" } else { "" };
         let settings_label = txt.settings_title;
         let mut spaces_nav = String::new();
@@ -999,10 +1194,10 @@ fn shell_page(
             );
             spaces_nav.push_str(&format!(
                 "<div style=\"display:flex;align-items:center;gap:.2rem\">\
-                   <a class=\"nav-item\" style=\"flex:1;min-width:0\" href=\"{sp_href}\">{sp_icon}<span style=\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{sp_name}</span></a>\
+                   <a class=\"nav-item\" style=\"flex:1;min-width:0\" href=\"{sp_href}\" data-drop=\"{}\">{sp_icon}<span style=\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{sp_name}</span></a>\
                    <a class=\"icon-btn\" href=\"{sp_share}\" title=\"{}\" aria-label=\"{}\">{SHARE_ICON_SVG}</a>\
                  </div>",
-                txt.shares_btn, txt.shares_btn
+                html_escape(&sp.root_path), txt.shares_btn, txt.shares_btn
             ));
         }
         format!(
@@ -1014,15 +1209,17 @@ fn shell_page(
                  </div>\
                  <div class=\"side-body\">\
                    <nav class=\"nav-list\">\
-                     <a class=\"nav-item {files_act}\" href=\"/\">{NAV_FOLDER_ICON_SVG}<span>{}</span></a>\
+                     <a class=\"nav-item {files_act}\" href=\"/\" data-drop=\"/\">{NAV_FOLDER_ICON_SVG}<span>{}</span></a>\
                      <a class=\"nav-item {fav_act}\" href=\"/favorites\">{STAR_ICON_SVG}<span>{}</span></a>\
                      <a class=\"nav-item {shared_act}\" href=\"/shared\">{SHARE_ICON_SVG}<span>{}</span></a>\
+                     <a class=\"nav-item {trash_act}\" href=\"/trash\" data-drop-trash=\"1\">{trash_icon}<span>{trash_label}</span></a>\
                      <hr class=\"nav-sep\"/>\
                      <div class=\"nav-label\">{}</div>\
                      {spaces_nav}\
                      {admin_nav}\
                    </nav>\
                    <div class=\"side-foot\">\
+                     {usage_html}\
                      <a class=\"nav-item{settings_nav_act}\" href=\"/settings\">{SETTINGS_ICON_SVG}<span>{settings_label}</span></a>\
                      <form method=\"post\" action=\"/logout\"><button class=\"nav-item\" type=\"submit\">{LOGOUT_ICON_SVG}<span>{}</span></button></form>\
                      <div class=\"sidebar-footer\">Mokka Barista Web UI · v{version}</div>\
@@ -1111,6 +1308,20 @@ function openSpaceModal(){
   var sm = document.getElementById('space-modal');
   if (sm) sm.classList.add('open');
 }
+function loadUsage(){
+  var box = document.getElementById('side-usage');
+  if (!box) return;
+  fetch('/api/usage', { credentials: 'same-origin' }).then(function(r){ return r.ok ? r.json() : null; }).then(function(u){
+    if (!u || typeof u.bytes !== 'number') return;
+    var b = u.bytes, units = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+    while (b >= 1024 && i < units.length - 1) { b /= 1024; i++; }
+    var num = i === 0 ? String(b) : (b >= 10 ? b.toFixed(0) : b.toFixed(1));
+    if (box.dataset.lang === 'de') num = num.replace('.', ',');
+    document.getElementById('su-text').textContent = box.dataset.tpl.replace('{size}', num + ' ' + units[i]).replace('{n}', u.files.toLocaleString(box.dataset.lang));
+    box.hidden = false;
+  }).catch(function(){});
+}
+document.addEventListener('DOMContentLoaded', loadUsage);
 function toggleDetails(force){
   var p = document.getElementById('details-panel');
   if (!p) return;
@@ -1129,9 +1340,10 @@ function toggleDetails(force){
         <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"/>\
         <link rel=\"manifest\" href=\"/manifest.webmanifest\"/>\
         <link rel=\"preload\" href=\"/assets/fonts/geist-latin.woff2\" as=\"font\" type=\"font/woff2\" crossorigin/>\
-        <title>{title_esc} — Mokka Barista</title><style>{THEME_CSS}</style><script>{theme_js}</script></head>\
+        <title>{title_esc} — Mokka Barista</title><style>{THEME_CSS}{browser_css}</style><script>{theme_js}</script></head>\
         <body>{main_shell}</body></html>",
-        txt.html_lang
+        txt.html_lang,
+        browser_css = browser::BROWSER_CSS,
     )
 }
 
@@ -1184,580 +1396,7 @@ fn render_browser_inner(
     fav_ids: &HashSet<String>,
     is_favorites_view: bool,
 ) -> String {
-    let lang = Lang::from_code(&me.lang);
-    let txt = t(lang);
-    let escaped_path = html_escape(current_path);
-    let mut table_rows = String::new();
-    let mut grid_cards = String::new();
-    let mut file_count = 0usize;
-    let mut folder_count = 0usize;
-    let mut total_bytes = 0u64;
-
-    let mut sorted_entries: Vec<&DavEntry> = entries
-        .iter()
-        .filter(|e| !(current_path == "/" && e.path == "/spaces"))
-        .collect();
-    sorted_entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    let mut dest_opts = format!("<option value=\"/\">{} (/)</option>", txt.personal_space);
-    for sp in spaces {
-        dest_opts.push_str(&format!(
-            "<option value=\"{}\">Space: {}</option>",
-            html_escape(&sp.root_path),
-            html_escape(&sp.name)
-        ));
-    }
-    for e in &sorted_entries {
-        if e.is_dir {
-            dest_opts.push_str(&format!(
-                "<option value=\"{}\">{}</option>",
-                html_escape(&e.path),
-                html_escape(&e.path)
-            ));
-        }
-    }
-
-    for entry in sorted_entries {
-        if entry.is_dir {
-            folder_count += 1;
-        } else {
-            file_count += 1;
-            total_bytes += entry.size;
-        }
-        let name_esc = html_escape(&entry.name);
-        let path_esc = html_escape(&entry.path);
-        let is_img = !entry.is_dir && is_thumbnail_name(&entry.name);
-
-        let icon = if is_img {
-            format!(
-                "<img class=\"thumb-sm\" src=\"/api/thumbnails/{}?path={}&etag={}\" alt=\"\" loading=\"lazy\" onerror=\"this.style.display='none';this.nextElementSibling.style.display='inline-flex'\"/><span style=\"display:none\">{FILE_ICON_SVG}</span>",
-                urlencoding::encode(&entry.id),
-                urlencoding::encode(&entry.path),
-                urlencoding::encode(&entry.etag),
-            )
-        } else if entry.is_dir {
-            FOLDER_ICON_SVG.to_string()
-        } else {
-            FILE_ICON_SVG.to_string()
-        };
-
-        let link = if entry.is_dir {
-            format!("<a href=\"{}\">{name_esc}</a>", browse_href(&entry.path))
-        } else if is_supported_office_file(&entry.name) {
-            format!(
-                "<a href=\"/edit/{}?path={}\">{name_esc}</a>",
-                urlencoding::encode(&entry.id),
-                urlencoding::encode(&entry.path)
-            )
-        } else if is_text_name(&entry.name) {
-            format!(
-                "<a href=\"/text-edit/{}?path={}\">{name_esc}</a>",
-                urlencoding::encode(&entry.id),
-                urlencoding::encode(&entry.path)
-            )
-        } else {
-            format!(
-                "<a href=\"/preview/{}?path={}\">{name_esc}</a>",
-                urlencoding::encode(&entry.id),
-                urlencoding::encode(&entry.path)
-            )
-        };
-
-        let size_str = if entry.is_dir { "-".to_string() } else { format_size(entry.size) };
-        let modified_str = if entry.mtime > 0 { format_mtime(entry.mtime, lang) } else { "-".to_string() };
-
-        let edit_item = if !entry.is_dir && is_supported_office_file(&entry.name) {
-            format!(
-                "<a class=\"menu-item\" href=\"/edit/{}?path={}\">{EDIT_ICON_SVG}<span>Collabora</span></a>",
-                urlencoding::encode(&entry.id), urlencoding::encode(&entry.path)
-            )
-        } else if !entry.is_dir && is_text_name(&entry.name) {
-            format!(
-                "<a class=\"menu-item\" href=\"/text-edit/{}?path={}\">{EDIT_ICON_SVG}<span>Editor</span></a>",
-                urlencoding::encode(&entry.id), urlencoding::encode(&entry.path)
-            )
-        } else {
-            String::new()
-        };
-
-        let download_item = if !entry.is_dir {
-            format!(
-                "<a class=\"menu-item\" href=\"/api/download?path={}\">{DOWNLOAD_ICON_SVG}<span>Download</span></a>",
-                urlencoding::encode(&entry.path)
-            )
-        } else {
-            String::new()
-        };
-
-        let info_btn = format!(
-            "<button type=\"button\" class=\"icon-btn\" onclick=\"openDetails(this.closest('[data-path]'))\" title=\"{}\" aria-label=\"{}\">{INFO_ICON_SVG}</button>",
-            txt.details_title, txt.details_title
-        );
-
-        let share_btn = format!(
-            "<a class=\"icon-btn\" href=\"/shares/{}?path={}\" title=\"{}\" aria-label=\"{}\">{SHARE_ICON_SVG}</a>",
-            urlencoding::encode(&entry.id), urlencoding::encode(&entry.path),
-            txt.shares_btn, txt.shares_btn
-        );
-
-        let is_fav = fav_ids.contains(&entry.id);
-        let (fav_action, fav_label, fav_icon) = if is_fav {
-            ("remove", txt.remove_favorite, STAR_FILLED_ICON_SVG)
-        } else {
-            ("add", txt.add_favorite, STAR_ICON_SVG)
-        };
-        let fav_badge = if is_fav { STAR_FILLED_ICON_SVG } else { "" };
-        let fav_form = format!(
-            "<form method=\"post\" action=\"/actions/favorite\" style=\"margin:0\">\
-               <input type=\"hidden\" name=\"node_id\" value=\"{}\"/>\
-               <input type=\"hidden\" name=\"action\" value=\"{fav_action}\"/>\
-               <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-               <button type=\"submit\" class=\"menu-item\">{fav_icon}<span>{fav_label}</span></button>\
-             </form>",
-            html_escape(&entry.id)
-        );
-
-        let more_menu = format!(
-            "<div class=\"menu-wrap\">\
-               <button type=\"button\" class=\"icon-btn\" onclick=\"toggleCtxMenu(event,this)\" title=\"...\" aria-label=\"More\">{MORE_ICON_SVG}</button>\
-               <div class=\"dropdown-menu ctx-menu\">\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openRenameModal(this.closest('[data-path]'))\">{EDIT_ICON_SVG}<span>{}</span></button>\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openTransfer(this.closest('[data-path]'),'move')\">{MOVE_ICON_SVG}<span>{}</span></button>\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openTransfer(this.closest('[data-path]'),'copy')\">{COPY_ICON_SVG}<span>{}</span></button>\
-                 {fav_form}{edit_item}{download_item}\
-                 <form method=\"post\" action=\"/actions/delete\" style=\"margin:0\">\
-                   <input type=\"hidden\" name=\"path\" value=\"{path_esc}\"/>\
-                   <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-                   <button type=\"submit\" class=\"menu-item\" style=\"color:var(--oc-danger)\">{DELETE_ICON_SVG}<span>{}</span></button>\
-                 </form>\
-               </div>\
-             </div>",
-            txt.rename_label, txt.move_label, txt.copy_label, txt.delete_btn
-        );
-
-        let data_attrs = format!(
-            "data-id=\"{}\" data-name=\"{name_esc}\" data-path=\"{path_esc}\" data-size=\"{size_str}\" data-bytes=\"{}\" data-mtime=\"{}\" data-modified=\"{modified_str}\" data-ctype=\"{}\" data-etag=\"{}\" data-is-dir=\"{}\" data-is-img=\"{is_img}\"",
-            html_escape(&entry.id), entry.size, entry.mtime,
-            html_escape(&entry.content_type), html_escape(&entry.etag),
-            if entry.is_dir { "1" } else { "0" },
-        );
-
-        table_rows.push_str(&format!(
-            "<tr {data_attrs}>\
-             <td><input type=\"checkbox\" class=\"row-chk\" onchange=\"syncBulkBar(this)\" aria-label=\"Select\"/></td>\
-             <td><div class=\"name-cell\">{icon} {link} {fav_badge}</div></td>\
-             <td class=\"muted nowrap\">{size_str}</td>\
-             <td class=\"muted nowrap\">{modified_str}</td>\
-             <td><div class=\"row-actions\">{info_btn}{share_btn}{more_menu}</div></td></tr>"
-        ));
-
-        let grid_preview = if is_img {
-            format!(
-                "<img src=\"/api/thumbnails/{}?path={}&etag={}\" alt=\"{name_esc}\" loading=\"lazy\" onerror=\"this.style.display='none';this.nextElementSibling.style.display='inline-flex'\"/><span style=\"display:none\">{FILE_ICON_SVG}</span>",
-                urlencoding::encode(&entry.id), urlencoding::encode(&entry.path), urlencoding::encode(&entry.etag),
-            )
-        } else if entry.is_dir {
-            FOLDER_ICON_SVG.to_string()
-        } else {
-            FILE_ICON_SVG.to_string()
-        };
-
-        grid_cards.push_str(&format!(
-            "<div class=\"grid-card\" {data_attrs}>\
-               <div class=\"grid-preview\" style=\"position:relative\">\
-                 <input type=\"checkbox\" class=\"row-chk\" onchange=\"syncBulkBar(this)\" style=\"position:absolute;top:8px;left:8px\" aria-label=\"Select\"/>\
-                 {grid_preview}\
-               </div>\
-               <div class=\"grid-body\">\
-                 <div class=\"grid-title\" style=\"display:flex;align-items:center;gap:.35rem\"><span style=\"overflow:hidden;text-overflow:ellipsis\">{link}</span>{fav_badge}</div>\
-                 <div class=\"grid-meta\"><span>{size_str}</span><div class=\"row-actions\">{info_btn}{share_btn}{more_menu}</div></div>\
-               </div>\
-             </div>"
-        ));
-    }
-
-    if table_rows.is_empty() {
-        let empty_msg = if is_favorites_view { txt.no_favorites } else { txt.empty_dir };
-        table_rows.push_str(&format!("<tr><td colspan=\"5\" class=\"muted\">{empty_msg}</td></tr>"));
-    }
-
-    let active_space = spaces.iter().find(|sp| {
-        current_path == sp.root_path || current_path.starts_with(&format!("{}/", sp.root_path))
-    });
-    let crumb = if is_favorites_view {
-        txt.favorites_label.to_string()
-    } else if let Some(sp) = active_space {
-        let sp_name = html_escape(&sp.name);
-        let tail = current_path.strip_prefix(&sp.root_path).unwrap_or("").trim_start_matches('/');
-        if tail.is_empty() {
-            sp_name
-        } else {
-            format!("<a href=\"{}\">{sp_name}</a> / {}", browse_href(&sp.root_path), html_escape(tail))
-        }
-    } else if current_path == "/" {
-        txt.personal_space.to_string()
-    } else {
-        format!("<a href=\"/\">{}</a> / {}", txt.personal_space, html_escape(current_path.trim_start_matches('/')))
-    };
-
-    let summary = format!(
-        "{} {} ({}) — {} {}, {} {}",
-        file_count + folder_count, txt.items_label, format_size(total_bytes),
-        file_count, txt.files_word, folder_count, txt.folders_word
-    );
-
-    let office_menu = office_submenu_html(txt);
-
-    let body = format!(
-        "<div style=\"display:flex;align-items:flex-start;gap:1rem\">\
-         <div id=\"main-drop-area\" style=\"flex:1;min-width:0\">\
-         <div class=\"breadcrumbs\">{crumb}</div>\
-         <div class=\"action-bar\" style=\"justify-content:space-between\">\
-           <div style=\"display:flex;gap:.75rem;flex-wrap:wrap;align-items:center\">\
-             <div class=\"menu-wrap\">\
-               <button type=\"button\" class=\"btn-primary\" onclick=\"toggleNewMenu(event)\">{}</button>\
-               <div id=\"new-menu\" class=\"dropdown-menu\">\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mkdir')\">{FOLDER_ICON_SVG}<span>{}</span></button>\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mkfile')\">{FILE_ICON_SVG}<span>{}</span></button>\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mktxt')\">{FILE_ICON_SVG}<span>{}</span></button>\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openCreateModal('mkmd')\">{CODE_ICON_SVG}<span>{}</span></button>\
-                 {office_menu}\
-                 <button type=\"button\" class=\"menu-item\" onclick=\"openSpaceModalFromMenu()\">{FOLDER_ICON_SVG}<span>{}</span></button>\
-               </div>\
-             </div>\
-             <button type=\"button\" class=\"btn-outline\" onclick=\"openUploadModal()\">&uarr; {}</button>\
-           </div>\
-           <div class=\"view-seg\" role=\"group\" aria-label=\"View mode\">\
-             <button type=\"button\" id=\"btn-view-list\" class=\"active\" onclick=\"setViewMode('list')\" title=\"List\" aria-label=\"List\">{LIST_ICON_SVG}</button>\
-             <button type=\"button\" id=\"btn-view-grid\" onclick=\"setViewMode('grid')\" title=\"Grid\" aria-label=\"Grid\">{GRID_ICON_SVG}</button>\
-           </div>\
-         </div>\
-         <div id=\"create-modal\" class=\"modal-backdrop\" onclick=\"if(event.target===this)closeModals()\">\
-           <div class=\"modal-card\">\
-             <h3 id=\"create-title\" style=\"margin-top:0\"></h3>\
-             <form id=\"create-form\" method=\"post\" action=\"/actions/mkdir\">\
-               <input type=\"hidden\" name=\"parent\" value=\"{escaped_path}\"/>\
-               <input type=\"hidden\" id=\"create-ext-input\" name=\"ext\" value=\"\"/>\
-               <input id=\"create-name-input\" type=\"text\" name=\"name\" style=\"width:100%\" required/>\
-               <div class=\"modal-actions\">\
-                 <button type=\"button\" class=\"btn-outline\" onclick=\"closeModals()\">{}</button>\
-                 <button type=\"submit\" class=\"btn-primary\">{}</button>\
-               </div>\
-             </form>\
-           </div>\
-         </div>\
-         <div id=\"rename-modal\" class=\"modal-backdrop\" onclick=\"if(event.target===this)closeModals()\">\
-           <div class=\"modal-card\">\
-             <h3 style=\"margin-top:0\">{}</h3>\
-             <form method=\"post\" action=\"/actions/rename\">\
-               <input type=\"hidden\" id=\"ren-src\" name=\"src_path\"/>\
-               <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-               <input id=\"ren-name\" type=\"text\" name=\"new_name\" style=\"width:100%\" required/>\
-               <div class=\"modal-actions\">\
-                 <button type=\"button\" class=\"btn-outline\" onclick=\"closeModals()\">{}</button>\
-                 <button type=\"submit\" class=\"btn-primary\">{}</button>\
-               </div>\
-             </form>\
-           </div>\
-         </div>\
-         <div id=\"upload-modal\" class=\"modal-backdrop\" onclick=\"if(event.target===this)closeModals()\">\
-           <div class=\"modal-card\">\
-             <h3 style=\"margin-top:0\">{}</h3>\
-             <form id=\"upload-form\" method=\"post\" action=\"/actions/upload\" enctype=\"multipart/form-data\">\
-               <input type=\"hidden\" name=\"parent\" value=\"{escaped_path}\"/>\
-               <div id=\"upload-box\" class=\"drop-zone\">\
-                 <p class=\"muted\" style=\"margin:0 0 .6rem 0;font-size:.86rem\">{}</p>\
-                 <input id=\"upload-input\" type=\"file\" name=\"file\" multiple required/>\
-               </div>\
-               <div class=\"modal-actions\">\
-                 <button type=\"button\" class=\"btn-outline\" onclick=\"closeModals()\">{}</button>\
-                 <button type=\"submit\" class=\"btn-primary\">{}</button>\
-               </div>\
-             </form>\
-           </div>\
-         </div>\
-         <div id=\"bulk-bar\" class=\"inline-panel\" style=\"display:none;justify-content:space-between\">\
-           <div style=\"display:flex;align-items:center;gap:.5rem;flex-wrap:wrap\">\
-             <strong><span id=\"bulk-count\">0</span> {}</strong>\
-             <button type=\"button\" class=\"btn-outline\" onclick=\"submitBulk('favorite')\">{STAR_ICON_SVG} {}</button>\
-             <button type=\"button\" class=\"btn-outline\" onclick=\"openBulkTransfer('move')\">{MOVE_ICON_SVG} {}</button>\
-             <button type=\"button\" class=\"btn-outline\" onclick=\"openBulkTransfer('copy')\">{COPY_ICON_SVG} {}</button>\
-             <button type=\"button\" class=\"btn-danger\" onclick=\"submitBulk('delete')\">{}</button>\
-           </div>\
-           <form id=\"bulk-form\" method=\"post\" action=\"/actions/bulk\" style=\"display:none;gap:.5rem;align-items:center;flex-wrap:wrap;width:100%\">\
-             <input type=\"hidden\" name=\"action\" id=\"bulk-action\"/>\
-             <input type=\"hidden\" name=\"paths\" id=\"bulk-paths\"/>\
-             <input type=\"hidden\" name=\"ids\" id=\"bulk-ids\"/>\
-             <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-             <select onchange=\"document.getElementById('bulk-dst').value=this.value\">{dest_opts}</select>\
-             <input type=\"text\" name=\"dst_dir\" id=\"bulk-dst\" placeholder=\"{}\" style=\"flex:1;min-width:200px\"/>\
-             <button type=\"submit\" class=\"btn-primary\">{}</button>\
-           </form>\
-         </div>\
-         <div id=\"transfer-box\" class=\"inline-panel\" style=\"display:none\">\
-           <form method=\"post\" action=\"/actions/transfer\" style=\"display:flex;gap:.5rem;margin:0;align-items:center;flex-wrap:wrap;width:100%\">\
-             <input type=\"hidden\" name=\"src\" id=\"tr-src\"/>\
-             <input type=\"hidden\" name=\"back\" value=\"{escaped_path}\"/>\
-             <select name=\"mode\" id=\"tr-mode\">\
-               <option value=\"move\">{}</option>\
-               <option value=\"copy\">{}</option>\
-             </select>\
-             <span id=\"tr-src-label\" class=\"muted\" style=\"font-size:.85rem\"></span>\
-             <span>&rarr;</span>\
-             <select onchange=\"pickTransferDest(this.value)\">{dest_opts}</select>\
-             <input type=\"text\" name=\"dst\" id=\"tr-dst\" placeholder=\"{}\" style=\"flex:1;min-width:200px\" required/>\
-             <button class=\"btn-primary\" type=\"submit\">{}</button>\
-             <button type=\"button\" class=\"btn-outline\" onclick=\"document.getElementById('transfer-box').style.display='none'\">&times;</button>\
-           </form>\
-         </div>\
-         <div id=\"list-view\">\
-           <table id=\"file-table\"><thead><tr>\
-             <th style=\"width:32px\"><input type=\"checkbox\" id=\"select-all\" onclick=\"toggleAllSelect(this)\" aria-label=\"Select all\"/></th>\
-             <th class=\"sortable\" onclick=\"sortTable('name', this)\">{} <span class=\"sort-ind\">&darr;</span></th>\
-             <th class=\"sortable\" onclick=\"sortTable('bytes', this)\">{} <span class=\"sort-ind\"></span></th>\
-             <th class=\"sortable\" onclick=\"sortTable('mtime', this)\">{} <span class=\"sort-ind\"></span></th>\
-             <th>{}</th>\
-           </tr></thead><tbody>{table_rows}</tbody></table>\
-         </div>\
-         <div id=\"grid-view\" class=\"grid-view\" style=\"display:none\">{grid_cards}</div>\
-         <div class=\"table-footer\">{summary}</div>\
-         </div>\
-         <aside id=\"details-panel\" class=\"details-panel\">\
-           <div class=\"details-head\"><span>{}</span><button type=\"button\" class=\"icon-btn\" onclick=\"toggleDetails(false)\" aria-label=\"Close\">&times;</button></div>\
-           <div id=\"d-preview\" class=\"details-preview\"><span class=\"muted\" style=\"font-size:.82rem;padding:.75rem;text-align:center\">{}</span></div>\
-           <div id=\"d-name\" style=\"font-weight:600;word-break:break-word\"></div>\
-           <div class=\"meta-grid\">\
-             <span class=\"meta-k\">{}</span><span id=\"d-modified\" class=\"meta-v\">-</span>\
-             <span class=\"meta-k\">{}</span><span id=\"d-size\" class=\"meta-v\">-</span>\
-             <span class=\"meta-k\">{}</span><span id=\"d-ctype\" class=\"meta-v\">-</span>\
-             <span class=\"meta-k\">ETag</span><span id=\"d-etag\" class=\"meta-v\">-</span>\
-             <span class=\"meta-k\">ID</span><span id=\"d-id\" class=\"meta-v\">-</span>\
-           </div>\
-         </aside>\
-         </div>\
-         <script>\
-         (function(){{\
-           var p = document.getElementById('details-panel');\
-           if (p && localStorage.getItem('mokka_details_open') === '1') p.classList.add('open');\
-           setViewMode(localStorage.getItem('mokka_view_mode') || 'list');\
-           var dz = document.getElementById('upload-box');\
-           var um = document.getElementById('upload-modal');\
-           var main = document.getElementById('main-drop-area');\
-           var inp = document.getElementById('upload-input');\
-           var form = document.getElementById('upload-form');\
-           if (dz && um && main && inp && form) {{\
-             ['dragenter','dragover'].forEach(function(ev){{\
-               main.addEventListener(ev, function(e){{ e.preventDefault(); um.classList.add('open'); dz.classList.add('dragover'); }});\
-             }});\
-             ['dragleave','drop'].forEach(function(ev){{\
-               main.addEventListener(ev, function(e){{ e.preventDefault(); dz.classList.remove('dragover'); }});\
-             }});\
-             main.addEventListener('drop', function(e){{\
-               if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {{\
-                 inp.files = e.dataTransfer.files; form.submit();\
-               }}\
-             }});\
-           }}\
-         }})();\
-         function setViewMode(mode){{\
-           var lv = document.getElementById('list-view');\
-           var gv = document.getElementById('grid-view');\
-           var bl = document.getElementById('btn-view-list');\
-           var bg = document.getElementById('btn-view-grid');\
-           if (!lv || !gv) return;\
-           var isGrid = (mode === 'grid');\
-           lv.style.display = isGrid ? 'none' : 'block';\
-           gv.style.display = isGrid ? 'grid' : 'none';\
-           if (bl) bl.classList.toggle('active', !isGrid);\
-           if (bg) bg.classList.toggle('active', isGrid);\
-           localStorage.setItem('mokka_view_mode', isGrid ? 'grid' : 'list');\
-         }}\
-         function toggleNewMenu(e){{\
-           if (e) e.stopPropagation();\
-           closeCtxMenus();\
-           var m = document.getElementById('new-menu');\
-           if (m) m.classList.toggle('open');\
-         }}\
-         function toggleSubmenu(e, btn){{\
-           e.stopPropagation();\
-           var w = btn.parentElement;\
-           var open = w.classList.toggle('open');\
-           btn.setAttribute('aria-expanded', open ? 'true' : 'false');\
-           if (open) positionSubmenu(w);\
-         }}\
-         function positionSubmenu(w){{\
-           var sub = w.querySelector('.submenu');\
-           if (!sub || window.matchMedia('(max-width: 720px)').matches) return;\
-           sub.style.top = '';\
-           requestAnimationFrame(function(){{\
-             var r = sub.getBoundingClientRect();\
-             var over = r.bottom - (window.innerHeight - 8);\
-             if (over > 0) sub.style.top = 'calc(-.35rem - ' + Math.min(over, r.top - 8) + 'px)';\
-           }});\
-         }}\
-         function openCreateModal(kind, officeExt, officeTitle){{\
-           closeCtxMenus();\
-           var form = document.getElementById('create-form');\
-           var title = document.getElementById('create-title');\
-           var inp = document.getElementById('create-name-input');\
-           var ext = document.getElementById('create-ext-input');\
-           if (ext) ext.value = '';\
-           if (kind === 'mktxt') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='notes.txt'; if (ext) ext.value='txt'; }}\
-           else if (kind === 'mkmd') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='notes.md'; if (ext) ext.value='md'; }}\
-           else if (kind === 'office') {{ form.action='/actions/mkfile'; title.textContent=officeTitle; inp.placeholder='{}.' + officeExt; if (ext) ext.value=officeExt; }}\
-           else if (kind === 'mkfile') {{ form.action='/actions/mkfile'; title.textContent='{}'; inp.placeholder='{}'; }}\
-           else {{ form.action='/actions/mkdir'; title.textContent='{}'; inp.placeholder='{}'; }}\
-           inp.value = '';\
-           document.getElementById('create-modal').classList.add('open');\
-           inp.focus();\
-         }}\
-         function openUploadModal(){{ document.getElementById('upload-modal').classList.add('open'); }}\
-         function openSpaceModalFromMenu(){{ closeCtxMenus(); openSpaceModal(); }}\
-         function closeModals(){{\
-           document.getElementById('create-modal').classList.remove('open');\
-           document.getElementById('upload-modal').classList.remove('open');\
-           var rm = document.getElementById('rename-modal');\
-           if (rm) rm.classList.remove('open');\
-         }}\
-         function openRenameModal(row){{\
-           closeCtxMenus();\
-           if (!row) return;\
-           document.getElementById('ren-src').value = row.dataset.path || '';\
-           var inp = document.getElementById('ren-name');\
-           inp.value = row.dataset.name || '';\
-           document.getElementById('rename-modal').classList.add('open');\
-           inp.focus();\
-         }}\
-         function openDetails(row){{\
-           if (!row) return;\
-           var d = row.dataset;\
-           document.getElementById('d-name').textContent = d.name || '';\
-           document.getElementById('d-modified').textContent = d.modified || '-';\
-           document.getElementById('d-size').textContent = d.size || '-';\
-           document.getElementById('d-ctype').textContent = d.ctype || '-';\
-           document.getElementById('d-etag').textContent = d.etag || '-';\
-           document.getElementById('d-id').textContent = d.id || '-';\
-           var prev = document.getElementById('d-preview');\
-           if (d.isImg === 'true') {{\
-             prev.innerHTML = '<img src=\"/api/thumbnails/' + encodeURIComponent(d.id) + '?path=' + encodeURIComponent(d.path) + '&etag=' + encodeURIComponent(d.etag) + '\" alt=\"\"/>';\
-           }} else {{\
-             prev.innerHTML = '<span class=\"muted\" style=\"font-size:.85rem\">' + (d.name || '') + '</span>';\
-           }}\
-           toggleDetails(true);\
-         }}\
-         function openTransfer(row, mode){{\
-           closeCtxMenus();\
-           if (!row) return;\
-           var p = row.dataset.path || '';\
-           document.getElementById('tr-src').value = p;\
-           document.getElementById('tr-src-label').textContent = p;\
-           document.getElementById('tr-dst').value = p;\
-           document.getElementById('tr-mode').value = mode || 'move';\
-           document.getElementById('transfer-box').style.display = 'flex';\
-           document.getElementById('tr-dst').focus();\
-         }}\
-         function pickTransferDest(dir){{\
-           var src = document.getElementById('tr-src').value || '';\
-           var name = src.split('/').pop() || '';\
-           var clean = dir === '/' ? '' : (dir.endsWith('/') ? dir.slice(0, -1) : dir);\
-           document.getElementById('tr-dst').value = clean + '/' + name;\
-         }}\
-         function toggleAllSelect(master){{\
-           var lv = document.getElementById('list-view');\
-           var scope = (lv && lv.style.display === 'none') ? '#grid-view' : '#list-view';\
-           document.querySelectorAll(scope + ' .row-chk').forEach(function(c){{ c.checked = master.checked; }});\
-           syncBulkBar();\
-         }}\
-         function getSelectedCards(){{\
-           var lv = document.getElementById('list-view');\
-           var scope = (lv && lv.style.display === 'none') ? '#grid-view' : '#list-view';\
-           var out = [];\
-           document.querySelectorAll(scope + ' .row-chk:checked').forEach(function(c){{\
-             var el = c.closest('[data-path]');\
-             if (el) out.push(el);\
-           }});\
-           return out;\
-         }}\
-         function syncBulkBar(changed){{\
-           if (changed) {{\
-             var row = changed.closest('[data-path]');\
-             if (row) {{\
-               document.querySelectorAll('[data-path]').forEach(function(el){{\
-                 if (el.dataset.path === row.dataset.path) {{\
-                   var c = el.querySelector('.row-chk');\
-                   if (c) c.checked = changed.checked;\
-                 }}\
-               }});\
-             }}\
-           }}\
-           var sel = getSelectedCards();\
-           var bar = document.getElementById('bulk-bar');\
-           var cnt = document.getElementById('bulk-count');\
-           if (cnt) cnt.textContent = sel.length;\
-           if (bar) bar.style.display = sel.length > 0 ? 'flex' : 'none';\
-           if (sel.length === 0) {{ var bf = document.getElementById('bulk-form'); if (bf) bf.style.display = 'none'; }}\
-         }}\
-         function fillBulkInputs(){{\
-           var sel = getSelectedCards();\
-           document.getElementById('bulk-paths').value = sel.map(function(e){{ return e.dataset.path; }}).join('\\n');\
-           document.getElementById('bulk-ids').value = sel.map(function(e){{ return e.dataset.id; }}).join('\\n');\
-         }}\
-         function submitBulk(act){{\
-           fillBulkInputs();\
-           document.getElementById('bulk-action').value = act;\
-           document.getElementById('bulk-form').submit();\
-         }}\
-         function openBulkTransfer(mode){{\
-           fillBulkInputs();\
-           document.getElementById('bulk-action').value = mode;\
-           var bf = document.getElementById('bulk-form');\
-           bf.style.display = 'flex';\
-           var dst = document.getElementById('bulk-dst');\
-           if (!dst.value) dst.value = '/';\
-           dst.focus();\
-         }}\
-         var sortState = {{ key: 'name', asc: true }};\
-         function sortTable(key, th){{\
-           var tbody = document.querySelector('#file-table tbody');\
-           if (!tbody) return;\
-           var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-name]'));\
-           if (rows.length === 0) return;\
-           sortState.asc = (sortState.key === key) ? !sortState.asc : true;\
-           sortState.key = key;\
-           var dir = sortState.asc ? 1 : -1;\
-           rows.sort(function(a, b){{\
-             var da = a.dataset.isDir === '1' ? 1 : 0;\
-             var db = b.dataset.isDir === '1' ? 1 : 0;\
-             if (da !== db) return db - da;\
-             if (key === 'bytes' || key === 'mtime') {{ return (Number(a.dataset[key] || 0) - Number(b.dataset[key] || 0)) * dir; }}\
-             return (a.dataset.name || '').localeCompare(b.dataset.name || '', undefined, {{ sensitivity: 'base' }}) * dir;\
-           }});\
-           rows.forEach(function(r){{ tbody.appendChild(r); }});\
-           document.querySelectorAll('#file-table th .sort-ind').forEach(function(s){{ s.textContent = ''; }});\
-           var ind = th ? th.querySelector('.sort-ind') : null;\
-           if (ind) ind.textContent = sortState.asc ? '\u{2193}' : '\u{2191}';\
-         }}\
-         </script>",
-        txt.new_btn, txt.folder_label, txt.file_label, txt.text_file_label, txt.md_file_label, txt.spaces_section, txt.upload_btn,
-        txt.cancel_btn, txt.ok_btn,
-        txt.rename_label, txt.cancel_btn, txt.ok_btn,
-        txt.upload_btn, txt.drop_hint, txt.cancel_btn, txt.upload_btn,
-        txt.selected_label, txt.add_favorite, txt.move_label, txt.copy_label, txt.delete_btn, txt.bulk_dest_placeholder, txt.apply_btn,
-        txt.move_label, txt.copy_label, txt.dest_placeholder, txt.apply_btn,
-        txt.col_name, txt.col_size, txt.col_modified, txt.col_actions,
-        txt.details_title, txt.select_file_hint, txt.last_modified_label, txt.col_size, txt.content_type_label,
-        txt.text_file_label, txt.md_file_label, txt.office_name_placeholder, txt.create_file_btn, txt.new_file_placeholder, txt.create_folder_btn, txt.new_folder_placeholder,
-    );
-
-    let active_nav = if is_favorites_view { "favorites" } else { "files" };
-    shell_page(
-        if is_favorites_view { txt.favorites_label } else { txt.files_title },
-        Some(me), spaces, lang, active_nav, &body,
-    )
+    browser::render_browser(me, spaces, current_path, entries, fav_ids, is_favorites_view)
 }
 
 pub fn render_shared_list_html(
@@ -1896,71 +1535,593 @@ pub fn render_shares_html(
     shell_page(txt.shares_btn, Some(me), spaces, lang, "files", &body)
 }
 
+/// Initials for an avatar: first letters of the first two name words.
+fn initials_for(display_name: &str, username: &str) -> String {
+    let words: Vec<&str> = display_name.split_whitespace().collect();
+    let raw: String = if words.len() >= 2 {
+        words.iter().take(2).filter_map(|w| w.chars().next()).collect()
+    } else {
+        let base = if display_name.trim().is_empty() { username } else { display_name.trim() };
+        base.chars().take(2).collect()
+    };
+    html_escape(&raw.to_uppercase())
+}
+
+fn admin_avatar(u: &AdminUserSummary) -> String {
+    if u.has_avatar {
+        format!(
+            "<span class=\"avatar\"><img src=\"/api/avatar/{}\" alt=\"\" loading=\"lazy\"/></span>",
+            urlencoding::encode(&u.user.id)
+        )
+    } else {
+        format!("<span class=\"avatar\">{}</span>", initials_for(&u.user.display_name, &u.user.username))
+    }
+}
+
+fn shown_name(u: &UserAccount) -> &str {
+    if u.display_name.trim().is_empty() { &u.username } else { &u.display_name }
+}
+
+/// Only hex colors reach a style attribute.
+fn css_color(raw: &str) -> &str {
+    let hex = raw.strip_prefix('#').unwrap_or("");
+    if matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        raw
+    } else {
+        "#143642"
+    }
+}
+
+fn relative_time(ts: i64, lang: Lang, a: &AdminTexts) -> String {
+    if ts <= 0 {
+        return a.never.to_string();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(ts);
+    let d = (now - ts).max(0);
+    if d < 60 {
+        a.just_now.to_string()
+    } else if d < 3_600 {
+        a.minutes_ago.replace("{n}", &(d / 60).to_string())
+    } else if d < 86_400 {
+        a.hours_ago.replace("{n}", &(d / 3_600).to_string())
+    } else if d < 2 * 86_400 {
+        a.yesterday.to_string()
+    } else if d < 30 * 86_400 {
+        a.days_ago.replace("{n}", &(d / 86_400).to_string())
+    } else {
+        format_mtime(ts, lang).split(", ").take(if lang == Lang::En { 2 } else { 1 }).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn role_choices(name: &str, a: &AdminTexts, checked: &str) -> String {
+    let mut out = String::from("<div class=\"choice-grid two\">");
+    for (value, icon, label, desc) in [
+        ("user", USER_ICON_SVG, a.role_user, a.role_user_desc),
+        ("admin", ADMIN_ICON_SVG, a.role_admin, a.role_admin_desc),
+    ] {
+        let chk = if value == checked { " checked" } else { "" };
+        out.push_str(&format!(
+            "<label class=\"choice inline\"><input type=\"radio\" class=\"sr-only\" name=\"{name}\" value=\"{value}\"{chk}/>\
+               <span class=\"choice-ic\">{icon}</span>\
+               <span class=\"choice-text\"><span>{label}</span><span class=\"hint\">{desc}</span></span>\
+               <span class=\"choice-check\">{CHECK_ICON_SVG}</span></label>"
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn lang_choices(checked: &str) -> String {
+    let mut out = String::from("<div class=\"choice-grid two\">");
+    for (code, label) in [("en", "English"), ("de", "Deutsch")] {
+        let chk = if code == checked { " checked" } else { "" };
+        out.push_str(&format!(
+            "<label class=\"choice inline\"><input type=\"radio\" class=\"sr-only\" name=\"lang\" value=\"{code}\"{chk}/>\
+               <span class=\"lang-code\">{}</span><span class=\"choice-text\"><span>{label}</span></span>\
+               <span class=\"choice-check\">{CHECK_ICON_SVG}</span></label>",
+            code.to_uppercase()
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn admin_pw_fields(prefix: &str, a: &AdminTexts) -> String {
+    format!(
+        "<div class=\"field\"><label for=\"{prefix}-pw\">{}</label>\
+           <div class=\"pw-row\"><div class=\"pw-field\">\
+             <input type=\"password\" id=\"{prefix}-pw\" name=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required oninput=\"checkMatch(this.form)\"/>\
+             <button type=\"button\" class=\"icon-btn\" onclick=\"togglePw('{prefix}-pw',this)\" title=\"{show}\" aria-label=\"{show}\" aria-pressed=\"false\">{WYSIWYG_ICON_SVG}</button>\
+           </div><button type=\"button\" class=\"btn-outline\" onclick=\"genPw('{prefix}-pw','{prefix}-pw2')\">{SPARK_ICON_SVG}{}</button></div>\
+           <span class=\"hint\">{}</span></div>\
+         <div class=\"field\"><label for=\"{prefix}-pw2\">{}</label>\
+           <div class=\"pw-field\"><input type=\"password\" id=\"{prefix}-pw2\" name=\"confirm_password\" autocomplete=\"new-password\" required oninput=\"checkMatch(this.form)\"/></div></div>",
+        a.f_password,
+        a.generate_pw,
+        a.pw_hint.replace("{n}", &crate::MIN_PASSWORD_LEN.to_string()),
+        a.f_password_confirm,
+        min = crate::MIN_PASSWORD_LEN,
+        show = a.show_pw,
+    )
+}
+
+fn modal(id: &str, wide: bool, title: &str, desc_id: &str, desc: &str, inner: &str) -> String {
+    let cls = if wide { "modal-card wide" } else { "modal-card" };
+    format!(
+        "<div class=\"modal-backdrop\" id=\"{id}\" onclick=\"if(event.target===this)closeModals()\">\
+           <div class=\"{cls}\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"{id}-title\">\
+             <h3 id=\"{id}-title\">{title}</h3><p class=\"modal-desc\" id=\"{desc_id}\">{desc}</p>{inner}\
+           </div></div>"
+    )
+}
+
+fn modal_actions(a: &AdminTexts, submit: &str, danger: bool, submit_id: &str) -> String {
+    let cls = if danger { "btn-danger" } else { "btn-primary" };
+    let id_attr = if submit_id.is_empty() { String::new() } else { format!(" id=\"{submit_id}\"") };
+    format!(
+        "<div class=\"modal-actions\"><button type=\"button\" class=\"btn-outline\" onclick=\"closeModals()\">{}</button>\
+           <button type=\"submit\" class=\"{cls}\"{id_attr}>{submit}</button></div>",
+        a.cancel
+    )
+}
+
 pub fn render_admin_html(
     me: &MeInfo,
     spaces: &[SpaceInfo],
-    users: &[UserAccount],
-    groups: &[GroupInfo],
+    overview: &AdminOverview,
+    tab: &str,
+    status: Option<&str>,
 ) -> String {
     let lang = Lang::from_code(&me.lang);
-    let txt = t(lang);
-    let mut user_rows = String::new();
-    for u in users {
-        let uid = html_escape(&u.id);
-        user_rows.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><div class=\"row-actions\">\
-             <form method=\"post\" action=\"/admin/users/{uid}/update\" style=\"display:flex;gap:.35rem;margin:0\">\
-             <select name=\"role\"><option value=\"user\" {}>user</option><option value=\"admin\" {}>admin</option></select>\
-             <select name=\"active\"><option value=\"true\" {}>{}</option><option value=\"false\" {}>{}</option></select>\
-             <select name=\"lang\"><option value=\"en\" {}>en</option><option value=\"de\" {}>de</option></select>\
-             <button class=\"btn-outline\" style=\"padding:.3rem .65rem;font-size:.78rem\" type=\"submit\">{}</button></form>\
-             <form method=\"post\" action=\"/admin/users/{uid}/password\" style=\"display:flex;gap:.35rem;margin:0\">\
-             <input type=\"password\" name=\"password\" placeholder=\"{}\" required/>\
-             <button class=\"btn-outline\" style=\"padding:.3rem .65rem;font-size:.78rem\" type=\"submit\">{}</button></form></div></td></tr>",
-            html_escape(&u.username), u.role.as_str(), if u.active { txt.active } else { txt.disabled }, html_escape(&u.lang),
-            if u.role.as_str() == "user" { "selected" } else { "" }, if u.role.as_str() == "admin" { "selected" } else { "" },
-            if u.active { "selected" } else { "" }, txt.active, if !u.active { "selected" } else { "" }, txt.disabled,
-            if u.lang == "en" { "selected" } else { "" }, if u.lang == "de" { "selected" } else { "" },
-            txt.save_btn, txt.new_pw_placeholder, txt.set_pw_btn,
-        ));
-    }
+    let a = admin_t(lang);
+    let users = &overview.users;
+    let active_admins = users
+        .iter()
+        .filter(|u| u.user.active && u.user.role.as_str() == "admin")
+        .count();
+    let active_users = users.iter().filter(|u| u.user.active).count();
+    let total_bytes: u64 = users.iter().map(|u| u.storage_bytes).sum();
+    let memberships: usize = overview.groups.iter().map(|g| g.members.len()).sum();
+    let user_by_id = |id: &str| users.iter().find(|u| u.user.id == id);
 
-    let mut group_rows = String::new();
-    for g in groups {
-        let gid = html_escape(&g.id);
-        group_rows.push_str(&format!(
-            "<tr><td>{}</td><td class=\"muted\">{}</td><td><div class=\"row-actions\">\
-             <form method=\"post\" action=\"/admin/groups/{gid}/members\" style=\"display:flex;gap:.35rem;margin:0\">\
-             <input name=\"user_id\" placeholder=\"{}\" required/><button class=\"btn-outline\" style=\"padding:.3rem .65rem;font-size:.78rem\" type=\"submit\">{}</button></form>\
-             <form method=\"post\" action=\"/admin/groups/{gid}/members/remove\" style=\"display:flex;gap:.35rem;margin:0\">\
-             <input name=\"user_id\" placeholder=\"{}\" required/><button class=\"btn-danger\" type=\"submit\">{}</button></form></div></td></tr>",
-            html_escape(&g.name), html_escape(&g.members.join(", ")),
-            txt.user_id_placeholder, txt.add_member_btn, txt.user_id_placeholder, txt.remove_member_btn
-        ));
-    }
-
-    let body = format!(
-        "<h2>{}</h2>\
-        <form method=\"post\" action=\"/admin/users\" class=\"inline-panel\">\
-          <input name=\"username\" placeholder=\"{}\" required/>\
-          <input type=\"password\" name=\"password\" placeholder=\"{}\" required/>\
-          <select name=\"role\"><option value=\"user\">user</option><option value=\"admin\">admin</option></select>\
-          <select name=\"lang\"><option value=\"en\">en</option><option value=\"de\">de</option></select>\
-          <button class=\"btn-primary\" type=\"submit\">{}</button>\
-        </form>\
-        <table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{user_rows}</tbody></table>\
-        <h2 style=\"margin-top:1.75rem\">{}</h2>\
-        <form method=\"post\" action=\"/admin/groups\" class=\"inline-panel\">\
-          <input name=\"name\" placeholder=\"{}\" required/><button class=\"btn-primary\" type=\"submit\">{}</button>\
-        </form>\
-        <table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{group_rows}</tbody></table>",
-        txt.user_mgmt, txt.username, txt.password, txt.create_user_btn,
-        txt.col_name, txt.col_role, txt.col_status, txt.col_lang, txt.col_actions,
-        txt.group_mgmt, txt.group_name_placeholder, txt.create_group_btn,
-        txt.col_group, txt.col_members, txt.col_actions
+    let stat = |icon: &str, label: &str, value: String, sub: String| {
+        format!(
+            "<div class=\"stat-card\"><div class=\"stat-head\"><span>{label}</span>{icon}</div>\
+               <div class=\"stat-value\">{value}</div><div class=\"stat-sub\">{sub}</div></div>"
+        )
+    };
+    let stats = format!(
+        "<div class=\"stat-grid\">{}{}{}{}</div>",
+        stat(USER_ICON_SVG, a.stat_users, users.len().to_string(), a.stat_active.replace("{n}", &active_users.to_string())),
+        stat(USERS_ICON_SVG, a.stat_groups, overview.groups.len().to_string(), a.stat_groups_sub.replace("{n}", &memberships.to_string())),
+        stat(LAYERS_ICON_SVG, a.stat_spaces, overview.spaces.len().to_string(), a.stat_spaces_sub.to_string()),
+        stat(DRIVE_ICON_SVG, a.stat_storage, format_size(total_bytes), a.stat_storage_sub.to_string()),
     );
-    shell_page(txt.admin_title, Some(me), spaces, lang, "admin", &body)
+
+    let tab_link = |key: &str, label: &str, count: usize| {
+        let cls = if key == tab { "tab active" } else { "tab" };
+        let cur = if key == tab { " aria-current=\"page\"" } else { "" };
+        format!("<a class=\"{cls}\" href=\"/admin?tab={key}\"{cur}>{label}<span class=\"count\">{count}</span></a>")
+    };
+    let tabs = format!(
+        "<nav class=\"tabs\">{}{}{}</nav>",
+        tab_link("users", a.tab_users, users.len()),
+        tab_link("groups", a.tab_groups, overview.groups.len()),
+        tab_link("spaces", a.tab_spaces, overview.spaces.len()),
+    );
+
+    let content = match tab {
+        "groups" => {
+            let mut cards = String::new();
+            for g in &overview.groups {
+                let gid = urlencoding::encode(&g.id);
+                let name = html_escape(&g.name);
+                let mut chips = String::new();
+                for mid in &g.members {
+                    let (avatar, raw_name) = match user_by_id(mid) {
+                        Some(u) => (admin_avatar(u), shown_name(&u.user)),
+                        None => (format!("<span class=\"chip-ic\">{USER_ICON_SVG}</span>"), mid.as_str()),
+                    };
+                    let label = html_escape(raw_name);
+                    let remove = html_escape(&a.remove_member.replace("{name}", raw_name));
+                    chips.push_str(&format!(
+                        "<span class=\"chip has-x\">{avatar}<span class=\"chip-name\">{label}</span>\
+                           <form method=\"post\" action=\"/admin/groups/{gid}/members/remove\">\
+                             <input type=\"hidden\" name=\"user_id\" value=\"{}\"/>\
+                             <button type=\"submit\" class=\"chip-x\" title=\"{remove}\" aria-label=\"{remove}\">&times;</button>\
+                           </form></span>",
+                        html_escape(mid)
+                    ));
+                }
+                if chips.is_empty() {
+                    chips = format!("<span class=\"hint\">{}</span>", a.no_members);
+                }
+                let count = if g.members.len() == 1 {
+                    a.members_one.to_string()
+                } else {
+                    a.members_n.replace("{n}", &g.members.len().to_string())
+                };
+                cards.push_str(&format!(
+                    "<div class=\"admin-card\" data-members=\"{members}\">\
+                       <div class=\"admin-card-head\"><span class=\"icon-tile\">{USERS_ICON_SVG}</span>\
+                         <div class=\"user-text\"><div class=\"title\">{name}</div><div class=\"user-sub\">{count}</div></div>\
+                         <div class=\"menu-wrap\"><button type=\"button\" class=\"icon-btn\" onclick=\"toggleCtxMenu(event,this)\" aria-haspopup=\"true\" aria-label=\"{actions}\" title=\"{actions}\">{MORE_ICON_SVG}</button>\
+                           <div class=\"dropdown-menu ctx-menu\" role=\"menu\">\
+                             <button type=\"button\" class=\"menu-item\" role=\"menuitem\" data-action=\"/admin/groups/{gid}/rename\" data-name=\"{name}\" onclick=\"adminRenameGroup(this)\">{EDIT_ICON_SVG}<span>{rename}</span></button>\
+                             <div class=\"menu-sep\"></div>\
+                             <button type=\"button\" class=\"menu-item danger\" role=\"menuitem\" data-action=\"/admin/groups/{gid}/delete\" data-title=\"{dtitle}\" data-desc=\"{ddesc}\" data-btn=\"{dbtn}\" onclick=\"adminConfirm(this)\">{DELETE_ICON_SVG}<span>{delete}</span></button>\
+                           </div></div></div>\
+                       <div class=\"chips\">{chips}</div>\
+                       <div class=\"card-foot\"><button type=\"button\" class=\"btn-outline btn-sm\" data-action=\"/admin/groups/{gid}/members\" data-desc=\"{adesc}\" onclick=\"adminAddMember(this)\">{PLUS_ICON_SVG}{add}</button></div>\
+                     </div>",
+                    members = html_escape(&g.members.join(" ")),
+                    actions = a.actions,
+                    rename = a.rename,
+                    delete = a.delete,
+                    dtitle = a.delete_group_title,
+                    ddesc = html_escape(&a.delete_group_desc.replace("{name}", &g.name)),
+                    dbtn = a.delete_group_btn,
+                    adesc = html_escape(&a.add_member_desc.replace("{name}", &g.name)),
+                    add = a.add_member,
+                ));
+            }
+            let body = if overview.groups.is_empty() {
+                format!(
+                    "<div class=\"empty-state\"><span class=\"icon-tile\">{USERS_ICON_SVG}</span><h3>{}</h3><p>{}</p>\
+                       <button type=\"button\" class=\"btn-primary\" onclick=\"openModal('m-group')\">{PLUS_ICON_SVG}{}</button></div>",
+                    a.groups_empty_title, a.groups_empty_desc, a.new_group
+                )
+            } else {
+                format!(
+                    "<div class=\"admin-toolbar\"><button type=\"button\" class=\"btn-primary\" onclick=\"openModal('m-group')\">{PLUS_ICON_SVG}{}</button></div>\
+                     <div class=\"card-grid\">{cards}</div>",
+                    a.new_group
+                )
+            };
+            let mut picker = String::new();
+            for u in users {
+                let search = html_escape(&format!("{} {} {}", u.user.display_name, u.user.username, u.user.email).to_lowercase());
+                picker.push_str(&format!(
+                    "<button type=\"submit\" name=\"user_id\" value=\"{id}\" class=\"picker-item\" data-id=\"{id}\" data-search=\"{search}\">{avatar}\
+                       <span class=\"user-text\"><span class=\"user-name\"><span class=\"nm\">{name}</span></span><span class=\"user-sub\">@{username}</span></span>\
+                       <span class=\"picker-add\">{PLUS_ICON_SVG}</span></button>",
+                    id = html_escape(&u.user.id),
+                    avatar = admin_avatar(u),
+                    name = html_escape(shown_name(&u.user)),
+                    username = html_escape(&u.user.username),
+                ));
+            }
+            let modals = format!(
+                "{}{}{}",
+                modal("m-group", false, a.new_group, "m-group-desc", a.groups_empty_desc, &format!(
+                    "<form method=\"post\" action=\"/admin/groups\">\
+                       <div class=\"field\"><label for=\"g-name\">{}</label><input type=\"text\" id=\"g-name\" name=\"name\" placeholder=\"{}\" maxlength=\"80\" required/></div>{}</form>",
+                    a.group_name, a.group_name_ph, modal_actions(a, a.create_group_btn, false, "")
+                )),
+                modal("m-rename", false, a.rename_title, "m-rename-desc", "", &format!(
+                    "<form method=\"post\" id=\"f-rename\">\
+                       <div class=\"field\"><label for=\"r-name\">{}</label><input type=\"text\" id=\"r-name\" name=\"name\" maxlength=\"80\" required/></div>{}</form>",
+                    a.group_name, modal_actions(a, a.save, false, "")
+                )),
+                modal("m-member", false, a.add_member_title, "m-member-desc", "", &format!(
+                    "<div class=\"search-input\">{SEARCH_ICON_SVG}<input type=\"search\" id=\"member-q\" placeholder=\"{}\" oninput=\"filterPicker(this.value)\" autocomplete=\"off\"/></div>\
+                     <form method=\"post\" id=\"f-member\"><div class=\"picker-list\">{picker}</div></form>\
+                     <p class=\"hint\" id=\"member-empty\" hidden>{}</p>\
+                     <div class=\"modal-actions\"><button type=\"button\" class=\"btn-outline\" onclick=\"closeModals()\">{}</button></div>",
+                    a.search_member, a.all_members, a.cancel
+                )),
+            );
+            format!("{body}{modals}")
+        }
+        "spaces" => {
+            let mut cards = String::new();
+            for sp in &overview.spaces {
+                let mut chips = String::new();
+                for m in &sp.members {
+                    let icon = if m.target_kind == "group" { USERS_ICON_SVG } else { USER_ICON_SVG };
+                    let perm = if m.permission == "write" { a.perm_write } else { a.perm_read };
+                    chips.push_str(&format!(
+                        "<span class=\"chip\"><span class=\"chip-ic\">{icon}</span><span class=\"chip-name\">{}</span><span class=\"perm\">· {perm}</span></span>",
+                        html_escape(&m.name)
+                    ));
+                }
+                if chips.is_empty() {
+                    chips = format!("<span class=\"hint\">{}</span>", a.owner_only);
+                }
+                let owner = if sp.owner_name.is_empty() { a.unknown_owner.to_string() } else { html_escape(&sp.owner_name) };
+                cards.push_str(&format!(
+                    "<div class=\"admin-card\">\
+                       <div class=\"admin-card-head\"><span class=\"icon-tile\" style=\"background:{color};color:#fff\">{LAYERS_ICON_SVG}</span>\
+                         <div class=\"user-text\"><div class=\"title\">{name}</div><div class=\"user-sub\">{owner_label}: {owner}</div></div>\
+                         <a class=\"btn-outline btn-sm\" href=\"{href}\">{open}</a></div>\
+                       <div class=\"chips\">{chips}</div>\
+                       <div class=\"card-foot\"><span>{size_label}: {size}</span><span>{created_label}: {created}</span></div>\
+                     </div>",
+                    color = css_color(&sp.space.color),
+                    name = html_escape(&sp.space.name),
+                    owner_label = a.owner,
+                    href = html_escape(&browse_href(&sp.space.root_path)),
+                    open = a.open,
+                    size_label = a.col_storage,
+                    size = format_size(sp.storage_bytes),
+                    created_label = a.created,
+                    created = relative_time(sp.space.created_at, lang, a),
+                ));
+            }
+            if overview.spaces.is_empty() {
+                format!(
+                    "<div class=\"empty-state\"><span class=\"icon-tile\">{LAYERS_ICON_SVG}</span><h3>{}</h3><p>{}</p></div>",
+                    a.spaces_empty_title, a.spaces_empty_desc
+                )
+            } else {
+                format!("<div class=\"card-grid\">{cards}</div>")
+            }
+        }
+        _ => {
+            let mut rows = String::new();
+            for u in users {
+                let acc = &u.user;
+                let id = urlencoding::encode(&acc.id);
+                let is_me = acc.id == me.user_id;
+                let is_admin = acc.role.as_str() == "admin";
+                let lock = if is_me {
+                    Some(("self", a.self_locked))
+                } else if is_admin && acc.active && active_admins <= 1 {
+                    Some(("last", a.last_admin_locked))
+                } else {
+                    None
+                };
+                let dis = if lock.is_some() { " disabled" } else { "" };
+                let name = html_escape(shown_name(acc));
+                let you = if is_me { format!("<span class=\"badge badge-accent\">{}</span>", a.you) } else { String::new() };
+                let email = if acc.email.trim().is_empty() { String::new() } else { format!(" · {}", html_escape(&acc.email)) };
+                let role_badge = if is_admin {
+                    format!("<span class=\"badge badge-accent\">{}</span>", a.role_admin)
+                } else {
+                    format!("<span class=\"badge\">{}</span>", a.role_user)
+                };
+                let status_html = if acc.active {
+                    format!("<span class=\"status-dot on\">{}</span>", a.status_active)
+                } else {
+                    format!("<span class=\"status-dot\">{}</span>", a.status_disabled)
+                };
+                let (toggle_val, toggle_label) = if acc.active { ("false", a.disable) } else { ("true", a.enable) };
+                let note = lock
+                    .map(|(_, text)| format!("<div class=\"menu-sep\"></div><div class=\"menu-note\">{LOCK_ICON_SVG}<span>{text}</span></div>"))
+                    .unwrap_or_default();
+                rows.push_str(&format!(
+                    "<div class=\"user-row{off}\" data-id=\"{rid}\" data-username=\"{username}\" data-name=\"{name_attr}\" data-email=\"{email_attr}\" \
+                       data-role=\"{role}\" data-active=\"{active}\" data-lang=\"{lang_code}\" data-lock=\"{lock_kind}\" data-lock-text=\"{lock_text}\" data-search=\"{search}\">\
+                       <div class=\"c-ident user-ident\">{avatar}<div class=\"user-text\">\
+                         <div class=\"user-name\"><span class=\"nm\">{name}</span>{you}</div>\
+                         <div class=\"user-sub\">@{username}{email}</div></div></div>\
+                       <div class=\"c-role badges\">{role_badge}{status_html}<span class=\"lang-code\">{lang_up}</span></div>\
+                       <div class=\"c-seen cell-muted\"><span class=\"cell-label\">{seen_label}:</span>{seen}</div>\
+                       <div class=\"c-store cell-muted\"><span class=\"cell-label\">{store_label}:</span>{store}</div>\
+                       <div class=\"c-menu\"><div class=\"menu-wrap\">\
+                         <button type=\"button\" class=\"icon-btn\" onclick=\"toggleCtxMenu(event,this)\" aria-haspopup=\"true\" aria-label=\"{actions}\" title=\"{actions}\">{MORE_ICON_SVG}</button>\
+                         <div class=\"dropdown-menu ctx-menu\" role=\"menu\">\
+                           <button type=\"button\" class=\"menu-item\" role=\"menuitem\" onclick=\"adminEditUser(this)\">{EDIT_ICON_SVG}<span>{edit}</span></button>\
+                           <button type=\"button\" class=\"menu-item\" role=\"menuitem\" onclick=\"adminResetPw(this)\">{KEY_ICON_SVG}<span>{reset}</span></button>\
+                           <form method=\"post\" action=\"/admin/users/{id}/active\"><input type=\"hidden\" name=\"active\" value=\"{toggle_val}\"/>\
+                             <button type=\"submit\" class=\"menu-item\" role=\"menuitem\"{dis}>{POWER_ICON_SVG}<span>{toggle_label}</span></button></form>\
+                           <div class=\"menu-sep\"></div>\
+                           <button type=\"button\" class=\"menu-item danger\" role=\"menuitem\"{dis} data-action=\"/admin/users/{id}/delete\" data-title=\"{dtitle}\" data-desc=\"{ddesc}\" data-btn=\"{dbtn}\" onclick=\"adminConfirm(this)\">{DELETE_ICON_SVG}<span>{delete}</span></button>\
+                           {note}\
+                         </div></div></div>\
+                     </div>",
+                    off = if acc.active { "" } else { " is-off" },
+                    rid = html_escape(&acc.id),
+                    username = html_escape(&acc.username),
+                    name_attr = html_escape(&acc.display_name),
+                    email_attr = html_escape(&acc.email),
+                    role = acc.role.as_str(),
+                    active = acc.active,
+                    lang_code = html_escape(&acc.lang),
+                    lock_kind = lock.map(|l| l.0).unwrap_or(""),
+                    lock_text = lock.map(|l| l.1).unwrap_or(""),
+                    search = html_escape(&format!("{} {} {}", acc.display_name, acc.username, acc.email).to_lowercase()),
+                    avatar = admin_avatar(u),
+                    lang_up = html_escape(&acc.lang.to_uppercase()),
+                    seen_label = a.col_last_seen,
+                    seen = relative_time(u.last_seen_at, lang, a),
+                    store_label = a.col_storage,
+                    store = format_size(u.storage_bytes),
+                    actions = a.actions,
+                    edit = a.edit,
+                    reset = a.reset_pw,
+                    delete = a.delete,
+                    dtitle = a.delete_title,
+                    ddesc = html_escape(&a.delete_desc.replace("{name}", shown_name(acc))),
+                    dbtn = a.delete_btn,
+                ));
+            }
+            let list = format!(
+                "<div class=\"admin-toolbar\">\
+                   <div class=\"search-input\">{SEARCH_ICON_SVG}<input type=\"search\" placeholder=\"{}\" aria-label=\"{}\" oninput=\"filterUsers(this.value)\" autocomplete=\"off\"/></div>\
+                   <button type=\"button\" class=\"btn-primary\" onclick=\"openNewUser()\">{PLUS_ICON_SVG}{}</button>\
+                 </div>\
+                 <div class=\"user-list\">\
+                   <div class=\"user-row head\"><span>{}</span><span>{}</span><span>{}</span><span>{}</span><span></span></div>\
+                   {rows}<div class=\"list-empty\" id=\"users-empty\" hidden>{}</div>\
+                 </div>",
+                a.search_users, a.search_users, a.new_user,
+                a.col_user, a.col_role_status, a.col_last_seen, a.col_storage,
+                a.no_match
+            );
+            let mismatch = html_escape(a.pw_mismatch);
+            let modals = format!(
+                "{}{}{}",
+                modal("m-new", true, a.new_user, "m-new-desc", "", &format!(
+                    "<form method=\"post\" action=\"/admin/users\" id=\"f-new\" data-mismatch=\"{mismatch}\">\
+                       <div class=\"field\"><label for=\"n-user\">{}</label>\
+                         <input type=\"text\" id=\"n-user\" name=\"username\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"64\" required/>\
+                         <span class=\"hint\">{}</span></div>\
+                       <div class=\"field-row\">\
+                         <div class=\"field\"><label for=\"n-name\">{} <span class=\"opt\">({})</span></label><input type=\"text\" id=\"n-name\" name=\"display_name\" maxlength=\"80\"/></div>\
+                         <div class=\"field\"><label for=\"n-email\">{} <span class=\"opt\">({})</span></label><input type=\"email\" id=\"n-email\" name=\"email\"/></div>\
+                       </div>\
+                       {}\
+                       <div class=\"field\"><span class=\"field-label\">{}</span>{}</div>\
+                       <div class=\"field\"><span class=\"field-label\">{}</span>{}</div>\
+                       {}</form>",
+                    a.f_username, a.f_username_hint,
+                    a.f_display, a.optional, a.f_email, a.optional,
+                    admin_pw_fields("n", a),
+                    a.f_role, role_choices("role", a, "user"),
+                    a.f_lang, lang_choices(&me.lang),
+                    modal_actions(a, a.create_user_btn, false, ""),
+                )),
+                modal("m-edit", true, a.edit_title, "m-edit-desc", "", &format!(
+                    "<form method=\"post\" id=\"f-edit\">\
+                       <div class=\"field-row\">\
+                         <div class=\"field\"><label for=\"e-name\">{}</label><input type=\"text\" id=\"e-name\" name=\"display_name\" maxlength=\"80\" required/></div>\
+                         <div class=\"field\"><label for=\"e-email\">{}</label><input type=\"email\" id=\"e-email\" name=\"email\" required/></div>\
+                       </div>\
+                       <div class=\"field\"><span class=\"field-label\">{}</span>{}</div>\
+                       <div class=\"field\"><span class=\"field-label\">{}</span>{}</div>\
+                       <label class=\"switch-row\" for=\"e-active\"><span class=\"choice-text\"><span class=\"field-label\">{}</span><span class=\"hint\">{}</span></span>\
+                         <input type=\"checkbox\" class=\"switch\" id=\"e-active\" onchange=\"document.getElementById('e-active-val').value=this.checked?'true':'false'\"/></label>\
+                       <input type=\"hidden\" name=\"active\" id=\"e-active-val\" value=\"true\"/>\
+                       <div class=\"locked-note\" id=\"e-lock\" hidden>{LOCK_ICON_SVG}<span></span></div>\
+                       {}</form>",
+                    a.f_display, a.f_email,
+                    a.f_role, role_choices("role", a, ""),
+                    a.f_lang, lang_choices(""),
+                    a.f_active, a.f_active_hint,
+                    modal_actions(a, a.save, false, ""),
+                )),
+                modal("m-pw", false, a.pw_title, "m-pw-desc", "", &format!(
+                    "<form method=\"post\" id=\"f-pw\" data-mismatch=\"{mismatch}\" data-tpl=\"{}\">{}{}</form>",
+                    html_escape(a.pw_desc),
+                    admin_pw_fields("r", a),
+                    modal_actions(a, a.pw_btn, false, ""),
+                )),
+            );
+            format!("{list}{modals}")
+        }
+    };
+
+    let confirm = modal("m-confirm", false, "", "m-confirm-desc", "", &format!(
+        "<form method=\"post\" id=\"f-confirm\">{}</form>",
+        modal_actions(a, "", true, "m-confirm-btn")
+    ));
+    let body = format!(
+        "<div class=\"page-wrap admin-page\">\
+           <div class=\"page-head\"><h1>{}</h1><p class=\"muted\">{}</p></div>\
+           {}{stats}{tabs}{content}{confirm}\
+         </div><script>{ADMIN_JS}</script>",
+        a.title,
+        a.subtitle,
+        status_alert(lang, status),
+    );
+    shell_page(a.title, Some(me), spaces, lang, "admin", &body)
 }
+
+const ADMIN_JS: &str = r#"
+function openModal(id){
+  closeCtxMenus();
+  var m=document.getElementById(id); if(!m) return;
+  m.classList.add('open');
+  var f=m.querySelector('input:not([type=hidden]):not([type=radio]):not([disabled]):not([readonly])');
+  if(f) setTimeout(function(){ f.focus(); }, 30);
+}
+function closeModals(){
+  document.querySelectorAll('.modal-backdrop.open').forEach(function(m){ m.classList.remove('open'); });
+}
+document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeModals(); });
+function rowData(btn){ return btn.closest('[data-id]').dataset; }
+function setRadio(form, name, val){
+  var r=form.querySelector('input[name="'+name+'"][value="'+val+'"]'); if(r) r.checked=true;
+}
+function resetPwFields(form){
+  form.querySelectorAll('input[name=password],input[name=confirm_password]').forEach(function(i){ i.type='password'; i.setCustomValidity(''); });
+  form.querySelectorAll('.pw-field .icon-btn').forEach(function(b){ b.setAttribute('aria-pressed','false'); });
+}
+function openNewUser(){
+  var f=document.getElementById('f-new'); f.reset(); resetPwFields(f); openModal('m-new');
+}
+function adminEditUser(btn){
+  var d=rowData(btn), f=document.getElementById('f-edit');
+  f.action='/admin/users/'+encodeURIComponent(d.id)+'/update';
+  document.getElementById('m-edit-desc').textContent='@'+d.username;
+  f.elements['display_name'].value=d.name || d.username;
+  f.elements['email'].value=d.email;
+  setRadio(f,'role',d.role); setRadio(f,'lang',d.lang);
+  var locked=!!d.lock;
+  f.querySelectorAll('input[name=role]').forEach(function(r){ r.disabled=locked; });
+  var sw=document.getElementById('e-active'), hv=document.getElementById('e-active-val');
+  sw.checked=d.active==='true'; sw.disabled=locked; hv.value=d.active; hv.disabled=locked;
+  var note=document.getElementById('e-lock'); note.hidden=!locked;
+  note.querySelector('span').textContent=d.lockText || '';
+  openModal('m-edit');
+}
+function adminResetPw(btn){
+  var d=rowData(btn), f=document.getElementById('f-pw');
+  f.action='/admin/users/'+encodeURIComponent(d.id)+'/password';
+  f.reset(); resetPwFields(f);
+  document.getElementById('m-pw-desc').textContent=f.dataset.tpl.replace('{name}', d.name || d.username);
+  openModal('m-pw');
+}
+function adminConfirm(btn){
+  var d=btn.dataset, f=document.getElementById('f-confirm');
+  f.action=d.action;
+  document.getElementById('m-confirm-title').textContent=d.title;
+  document.getElementById('m-confirm-desc').textContent=d.desc;
+  document.getElementById('m-confirm-btn').textContent=d.btn;
+  openModal('m-confirm');
+}
+function adminRenameGroup(btn){
+  var f=document.getElementById('f-rename');
+  f.action=btn.dataset.action; f.elements['name'].value=btn.dataset.name;
+  openModal('m-rename');
+  setTimeout(function(){ f.elements['name'].select(); }, 40);
+}
+function adminAddMember(btn){
+  var members=(btn.closest('[data-members]').dataset.members||'').split(' ');
+  var f=document.getElementById('f-member'); f.action=btn.dataset.action;
+  document.getElementById('m-member-desc').textContent=btn.dataset.desc;
+  document.getElementById('member-q').value='';
+  var any=false;
+  f.querySelectorAll('.picker-item').forEach(function(it){
+    var isMember=members.indexOf(it.dataset.id)>=0;
+    it.dataset.member=isMember?'1':''; it.hidden=isMember; if(!isMember) any=true;
+  });
+  document.getElementById('member-empty').hidden=any;
+  openModal('m-member');
+}
+function filterPicker(v){
+  v=v.trim().toLowerCase();
+  document.querySelectorAll('#f-member .picker-item').forEach(function(it){
+    it.hidden=it.dataset.member==='1' || (v!=='' && it.dataset.search.indexOf(v)<0);
+  });
+}
+function filterUsers(v){
+  v=v.trim().toLowerCase(); var n=0;
+  document.querySelectorAll('.user-row[data-search]').forEach(function(r){
+    var show=v==='' || r.dataset.search.indexOf(v)>=0; r.hidden=!show; if(show) n++;
+  });
+  document.getElementById('users-empty').hidden=n>0;
+}
+function togglePw(id, btn){
+  var i=document.getElementById(id); var show=i.type==='password';
+  i.type=show?'text':'password'; btn.setAttribute('aria-pressed', show?'true':'false');
+}
+function genPw(a, b){
+  var c='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', r=new Uint32Array(16), s='';
+  crypto.getRandomValues(r);
+  for(var i=0;i<r.length;i++) s+=c[r[i]%c.length];
+  [a,b].forEach(function(id){ var el=document.getElementById(id); el.value=s; el.type='text'; el.setCustomValidity(''); });
+  var t=document.getElementById(a).parentElement.querySelector('.icon-btn'); if(t) t.setAttribute('aria-pressed','true');
+}
+function checkMatch(form){
+  var p=form.elements['password'], c=form.elements['confirm_password'];
+  c.setCustomValidity(c.value && c.value!==p.value ? form.dataset.mismatch : '');
+}
+"#;
 
 /// Full-screen office editor: Collabora fills the whole window, its own
 /// close button (`UI_Close` via postMessage) returns to the folder.
@@ -2130,7 +2291,29 @@ fn status_alert(lang: Lang, status: Option<&str>) -> String {
         "avatar_ok" => (true, txt.status_avatar_ok),
         "avatar_removed" => (true, txt.status_avatar_removed),
         "avatar_err" => (false, txt.status_avatar_err),
-        _ => return String::new(),
+        other => {
+            let a = admin_t(lang);
+            match other {
+                "user_created" => (true, a.st_user_created),
+                "user_exists" => (false, a.st_user_exists),
+                "invalid" => (false, a.st_invalid),
+                "user_updated" => (true, a.st_user_updated),
+                "user_enabled" => (true, a.st_user_enabled),
+                "user_disabled" => (true, a.st_user_disabled),
+                "user_deleted" => (true, a.st_user_deleted),
+                "pw_reset" => (true, a.st_pw_reset),
+                "self_lockout" => (false, a.st_self_lockout),
+                "last_admin" => (false, a.st_last_admin),
+                "group_created" => (true, a.st_group_created),
+                "group_exists" => (false, a.st_group_exists),
+                "group_renamed" => (true, a.st_group_renamed),
+                "group_deleted" => (true, a.st_group_deleted),
+                "member_added" => (true, a.st_member_added),
+                "member_removed" => (true, a.st_member_removed),
+                "admin_err" => (false, a.st_error),
+                _ => return String::new(),
+            }
+        }
     };
     let (class, icon, role) = if ok {
         ("alert-ok", CHECK_CIRCLE_ICON_SVG, "status")
@@ -2142,7 +2325,7 @@ fn status_alert(lang: Lang, status: Option<&str>) -> String {
         "<div class=\"alert {class}\" role=\"{role}\">{icon}<span>{msg}</span>\
            <button type=\"button\" class=\"icon-btn\" onclick=\"this.parentElement.remove()\" aria-label=\"Close\">&times;</button>\
          </div>\
-         <script>history.replaceState(null,'',location.pathname);</script>"
+         <script>(function(){{var u=new URL(location.href);u.searchParams.delete('status');history.replaceState(null,'',u.pathname+u.search+u.hash);}})();</script>"
     )
 }
 
@@ -2654,8 +2837,10 @@ fn format_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
         format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
+    } else if bytes < 1024 * 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
 
@@ -2698,6 +2883,7 @@ pub fn html_escape(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mokkabarista_core::model::GroupInfo;
 
     #[test]
     fn formats_mtime_with_l10n() {
@@ -2733,11 +2919,16 @@ mod tests {
         let file_pos = html.find("a_file.txt").unwrap();
         assert!(dir_pos < file_pos);
         assert!(html.contains("#F59F00"));
-        assert!(html.contains("sortTable('bytes'"));
-        assert!(html.contains("sortTable('mtime'"));
-        assert!(html.contains("setViewMode('grid')"));
+        assert!(html.contains("data-sort=\"size\""));
+        assert!(html.contains("data-sort=\"mtime\""));
+        assert!(html.contains("data-view=\"grid\""));
         assert!(html.contains("ctx-menu"));
-        assert!(html.contains(".join('\\n')"));
+        // Folder tiles, colored type icons and the trash action.
+        assert!(html.contains("f-row is-dir"));
+        assert!(html.contains("ft ft-text"));
+        assert!(html.contains("data-act=\"trash\""));
+        // Relative time with the exact date as tooltip.
+        assert!(html.contains("title=\"Jan 1, 1970, 00:01\""));
     }
 
     #[test]
@@ -2760,7 +2951,12 @@ mod tests {
             created_at: 100,
         }];
         let html = render_directory_html(&me, &spaces, "/spaces/sp-uuid-123/bilder", &[], &HashSet::new());
-        assert!(html.contains("Marketing</a> / bilder"));
+        assert!(html.contains("data-drop=\"/spaces/sp-uuid-123\">Marketing</a>"));
+        assert!(html.contains("<span class=\"crumb-cur\" aria-current=\"page\">bilder</span>"));
+        assert!(!html.contains("sp-uuid-123</"), "space id must not show as text");
+        // An empty folder gets its own state with upload buttons.
+        assert!(html.contains("Dieser Ordner ist leer"));
+        assert!(html.contains("data-upload=\"folder\""));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use argon2::{
     password_hash::SaltString,
 };
 use mokkabarista_core::model::{
+    TrashEntry, AdminOverview, AdminSpaceSummary, AdminUserSummary, SpaceMember,
     GroupInfo, NodeKind, NodeMetadata, ShareEntry, SharePermission, ShareTargetKind, SpaceInfo,
     TusUploadSession, UserAccount, UserRole, normalize_lang,
 };
@@ -46,6 +47,31 @@ pub struct Storage {
     tus_dir: PathBuf,
     oc_uploads_dir: PathBuf,
     avatars_dir: PathBuf,
+    tmp_dir: PathBuf,
+}
+
+/// Trashed nodes live below this hidden folder; it never shows up in
+/// listings, WebDAV, search or sync.
+pub const TRASH_ROOT: &str = "/.trash";
+/// Items stay in the trash this long before they are purged.
+pub const TRASH_RETENTION_SECS: i64 = 30 * 86_400;
+
+pub fn is_trash_path(path: &str) -> bool {
+    path == TRASH_ROOT || path.starts_with("/.trash/")
+}
+
+/// `/spaces` itself and `/spaces/{id}` (a space root) can't be trashed.
+fn is_protected_path(path: &str) -> bool {
+    path == "/" || path == "/spaces" || is_trash_path(path) || {
+        let rest = path.strip_prefix("/spaces/").unwrap_or("");
+        !rest.is_empty() && !rest.contains('/')
+    }
+}
+
+/// SQL condition "path is below ?N" without LIKE (where `_` and `%` in
+/// names would act as wildcards).
+fn below(param: usize) -> String {
+    format!("substr(path, 1, length(?{param})) = ?{param}")
 }
 
 impl Storage {
@@ -54,6 +80,8 @@ impl Storage {
         let tus_dir = data_dir.join("tus");
         let oc_uploads_dir = data_dir.join("oc_uploads");
         let avatars_dir = data_dir.join("avatars");
+        let tmp_dir = data_dir.join("tmp");
+        fs::create_dir_all(&tmp_dir)?;
         fs::create_dir_all(&blobs_dir)?;
         fs::create_dir_all(&tus_dir)?;
         fs::create_dir_all(&oc_uploads_dir)?;
@@ -129,6 +157,16 @@ impl Storage {
                 owner_id TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS trash (
+                id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                original_path TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                deleted_by TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS favorites (
                 user_id TEXT NOT NULL,
                 node_id TEXT NOT NULL,
@@ -142,10 +180,18 @@ impl Storage {
         let _ = conn.execute("ALTER TABLE nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN avatar_mime TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE users ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE tus_uploads ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'", []);
         conn.execute(
             "INSERT OR IGNORE INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
              VALUES (?1, NULL, 'admin', '/', '', 'directory', 0, 'httpd/unix-directory', '\"root\"', ?2, ?2)",
             params!["root", now],
+        )?;
+        conn.execute(
+            "INSERT INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
+             SELECT 'trash-root', 'root', 'admin', ?1, '.trash', 'directory', 0, 'httpd/unix-directory', '\"trash\"', ?2, ?2
+             WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE path = ?1)",
+            params![TRASH_ROOT, now],
         )?;
 
         Ok(Self {
@@ -154,7 +200,16 @@ impl Storage {
             tus_dir,
             oc_uploads_dir,
             avatars_dir,
+            tmp_dir,
         })
+    }
+
+    pub fn blob_path(&self, id: &str) -> PathBuf {
+        self.blobs_dir.join(id)
+    }
+
+    pub fn tmp_dir(&self) -> &Path {
+        &self.tmp_dir
     }
 
     pub fn get_node(&self, raw_path: &str) -> Result<NodeMetadata, StorageError> {
@@ -324,7 +379,7 @@ impl Storage {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
-             FROM nodes WHERE kind = 'file'",
+             FROM nodes WHERE kind = 'file' AND substr(path, 1, 8) != '/.trash/'",
         )?;
         let rows = stmt
             .query_map([], row_to_node)?
@@ -345,6 +400,7 @@ impl Storage {
         )?;
         let rows = stmt
             .query_map(params![parent.id], row_to_node)?
+            .filter(|n| !matches!(n, Ok(node) if is_trash_path(&node.path)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -434,6 +490,43 @@ impl Storage {
         mtime_override: Option<i64>,
         owner_id: &str,
     ) -> Result<(NodeMetadata, bool), StorageError> {
+        self.put_file_inner(
+            raw_path,
+            data.len() as u64,
+            compute_etag(data),
+            content_type,
+            mtime_override,
+            owner_id,
+            |dst| fs::write(dst, data),
+        )
+    }
+
+    /// Stores a file whose content already sits in `src` (e.g. a finished
+    /// TUS upload): it is moved into place instead of read into memory.
+    pub fn put_file_from_path_owned(
+        &self,
+        raw_path: &str,
+        src: &Path,
+        content_type: Option<&str>,
+        owner_id: &str,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
+        let (size, etag) = compute_etag_file(src)?;
+        self.put_file_inner(raw_path, size, etag, content_type, None, owner_id, |dst| {
+            fs::rename(src, dst).or_else(|_| fs::copy(src, dst).map(|_| ()))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_file_inner(
+        &self,
+        raw_path: &str,
+        size: u64,
+        etag: String,
+        content_type: Option<&str>,
+        mtime_override: Option<i64>,
+        owner_id: &str,
+        store: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<(NodeMetadata, bool), StorageError> {
         let path = normalize_path(raw_path)?;
         if path == "/" {
             return Err(StorageError::Conflict("cannot overwrite root".to_string()));
@@ -464,13 +557,12 @@ impl Storage {
             .unwrap_or_else(|| owner_id.to_string());
         let created_at = existing.as_ref().map(|n| n.created_at).unwrap_or_else(now_unix);
         let updated_at = mtime_override.unwrap_or_else(now_unix);
-        let etag = compute_etag(data);
         let ctype = content_type
             .filter(|s| !s.is_empty())
             .unwrap_or("application/octet-stream")
             .to_string();
 
-        fs::write(self.blobs_dir.join(&id), data)?;
+        store(&self.blobs_dir.join(&id))?;
 
         let node = NodeMetadata {
             id: id.clone(),
@@ -479,7 +571,7 @@ impl Storage {
             path: path.clone(),
             name,
             kind: NodeKind::File,
-            size: data.len() as u64,
+            size,
             content_type: ctype,
             etag,
             created_at,
@@ -534,8 +626,8 @@ impl Storage {
             let _ = fs::remove_file(self.blobs_dir.join(&node.id));
             conn.execute("DELETE FROM nodes WHERE id = ?1", params![node.id])?;
         } else {
-            let prefix = format!("{path}/%");
-            let mut stmt = conn.prepare("SELECT id, kind FROM nodes WHERE path = ?1 OR path LIKE ?2")?;
+            let prefix = format!("{path}/");
+            let mut stmt = conn.prepare(&format!("SELECT id, kind FROM nodes WHERE path = ?1 OR {}", below(2)))?;
             let targets = stmt
                 .query_map(params![path, prefix], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -601,9 +693,9 @@ impl Storage {
 
         if src_node.kind == NodeKind::Directory {
             let old_prefix = format!("{src_path}/");
-            let mut stmt = conn.prepare("SELECT id, path FROM nodes WHERE path LIKE ?1")?;
+            let mut stmt = conn.prepare(&format!("SELECT id, path FROM nodes WHERE {}", below(1)))?;
             let descendants = stmt
-                .query_map(params![format!("{old_prefix}%")], |r| {
+                .query_map(params![old_prefix], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -665,9 +757,10 @@ impl Storage {
         raw_target_path: &str,
         length: Option<u64>,
         content_type: Option<String>,
+        owner_id: &str,
     ) -> Result<TusUploadSession, StorageError> {
         let target_path = normalize_path(raw_target_path)?;
-        if target_path == "/" {
+        if target_path == "/" || is_trash_path(&target_path) {
             return Err(StorageError::Conflict("invalid target path".to_string()));
         }
         let (parent_path, _) = split_parent(&target_path);
@@ -686,9 +779,9 @@ impl Storage {
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO tus_uploads (id, target_path, offset, length, content_type, created_at)
-             VALUES (?1, ?2, 0, ?3, ?4, ?5)",
-            params![id, target_path, length.map(|l| l as i64), content_type, now],
+            "INSERT INTO tus_uploads (id, target_path, offset, length, content_type, created_at, owner_id)
+             VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+            params![id, target_path, length.map(|l| l as i64), content_type, now, owner_id],
         )?;
 
         Ok(TusUploadSession {
@@ -699,6 +792,14 @@ impl Storage {
             content_type,
             created_at: now,
         })
+    }
+
+    /// The user who started an upload (only they may continue it).
+    pub fn tus_upload_owner(&self, id: &str) -> Result<String, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT owner_id FROM tus_uploads WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(id.to_string()))
     }
 
     pub fn get_tus_upload(&self, id: &str) -> Result<TusUploadSession, StorageError> {
@@ -759,12 +860,12 @@ impl Storage {
         session.offset = new_offset;
 
         if session.length == Some(new_offset) {
-            let mut buf = Vec::with_capacity(new_offset as usize);
-            fs::File::open(&tus_file)?.read_to_end(&mut buf)?;
-            let (node, _) = self.put_file(
+            let owner = self.tus_upload_owner(id)?;
+            let (node, _) = self.put_file_from_path_owned(
                 &session.target_path,
-                &buf,
+                &tus_file,
                 session.content_type.as_deref(),
+                &owner,
             )?;
             let _ = fs::remove_file(&tus_file);
             let conn = self.conn.lock().unwrap();
@@ -902,6 +1003,13 @@ impl Storage {
             .optional()?;
         if let Some((user, hash)) = row {
             if user.active && verify_password(password, &hash) {
+                // Record activity at most once a minute: crema signs in with
+                // Basic auth on every request, so this must stay cheap.
+                let now = now_unix();
+                let _ = conn.execute(
+                    "UPDATE users SET last_seen_at = ?1 WHERE id = ?2 AND last_seen_at < ?3",
+                    params![now, user.id, now - 60],
+                );
                 return Ok(Some(user));
             }
         }
@@ -1269,7 +1377,7 @@ impl Storage {
             "SELECT n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
              FROM favorites f
              JOIN nodes n ON f.node_id = n.id
-             WHERE f.user_id = ?1
+             WHERE f.user_id = ?1 AND substr(n.path, 1, 8) != '/.trash/'
              ORDER BY f.created_at DESC",
         )?;
         let rows = stmt
@@ -1289,13 +1397,14 @@ impl Storage {
                     n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
              FROM shares s
              JOIN nodes n ON s.node_id = n.id
+             WHERE substr(n.path, 1, 8) != '/.trash/'
              ORDER BY s.created_at DESC"
         } else {
             "SELECT s.id, s.node_id, s.target_kind, s.target_id, s.permission, s.created_by, s.created_at,
                     n.id, n.parent_id, n.owner_id, n.path, n.name, n.kind, n.size, n.content_type, n.etag, n.created_at, n.updated_at
              FROM shares s
              JOIN nodes n ON s.node_id = n.id
-             WHERE s.created_by = ?1 OR n.owner_id = ?1
+             WHERE (s.created_by = ?1 OR n.owner_id = ?1) AND substr(n.path, 1, 8) != '/.trash/'
              ORDER BY s.created_at DESC"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -1428,6 +1537,407 @@ impl Storage {
             params![group_id, user_id],
         )?;
         Ok(())
+    }
+
+    pub fn get_user(&self, id: &str) -> Result<Option<UserAccount>, StorageError> {
+        Ok(self.list_users()?.into_iter().find(|u| u.id == id))
+    }
+
+    /// Active admins other than `excluding_id` (to keep at least one admin).
+    pub fn count_other_active_admins(&self, excluding_id: &str) -> Result<i64, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1 AND id != ?1",
+            params![excluding_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Changes display name and/or e-mail; empty values are rejected.
+    pub fn update_user_profile_fields(
+        &self,
+        id: &str,
+        display_name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(name) = display_name {
+            let clean = name.trim();
+            if clean.is_empty() {
+                return Err(StorageError::InvalidPath("empty display_name".to_string()));
+            }
+            conn.execute("UPDATE users SET display_name = ?1 WHERE id = ?2", params![clean, id])?;
+        }
+        if let Some(mail) = email {
+            let clean = mail.trim();
+            if clean.is_empty() || !clean.contains('@') {
+                return Err(StorageError::InvalidPath("invalid email".to_string()));
+            }
+            conn.execute("UPDATE users SET email = ?1 WHERE id = ?2", params![clean, id])?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a user account. Files and spaces are kept and handed over to
+    /// `new_owner_id`; shares to the user, group memberships, favorites and
+    /// the avatar are removed.
+    pub fn delete_user(&self, id: &str, new_owner_id: &str) -> Result<(), StorageError> {
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            let exists: Option<String> = tx
+                .query_row("SELECT id FROM users WHERE id = ?1", params![id], |r| r.get(0))
+                .optional()?;
+            if exists.is_none() {
+                return Err(StorageError::NotFound(id.to_string()));
+            }
+            tx.execute("UPDATE nodes SET owner_id = ?1 WHERE owner_id = ?2", params![new_owner_id, id])?;
+            tx.execute("UPDATE spaces SET owner_id = ?1 WHERE owner_id = ?2", params![new_owner_id, id])?;
+            tx.execute(
+                "DELETE FROM shares WHERE target_kind = 'user' AND target_id = ?1",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM group_members WHERE user_id = ?1", params![id])?;
+            tx.execute("DELETE FROM favorites WHERE user_id = ?1", params![id])?;
+            tx.execute("UPDATE trash SET deleted_by = ?1 WHERE deleted_by = ?2", params![new_owner_id, id])?;
+            tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
+            tx.commit()?;
+        }
+        let _ = fs::remove_file(self.avatars_dir.join(id));
+        Ok(())
+    }
+
+    pub fn rename_group(&self, id: &str, name: &str) -> Result<(), StorageError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(StorageError::InvalidPath("empty group name".to_string()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let taken: Option<String> = conn
+            .query_row(
+                "SELECT id FROM groups WHERE name = ?1 AND id != ?2",
+                params![clean, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if taken.is_some() {
+            return Err(StorageError::AlreadyExists(clean.to_string()));
+        }
+        let changed = conn.execute("UPDATE groups SET name = ?1 WHERE id = ?2", params![clean, id])?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Deletes a group with its memberships and the shares made to it.
+    pub fn delete_group(&self, id: &str) -> Result<(), StorageError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute("DELETE FROM groups WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        tx.execute("DELETE FROM group_members WHERE group_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM shares WHERE target_kind = 'group' AND target_id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Users with activity and usage, groups, and spaces with members.
+    pub fn admin_overview(&self) -> Result<AdminOverview, StorageError> {
+        let users = self.list_users()?;
+        let groups = self.list_groups()?;
+        let conn = self.conn.lock().unwrap();
+
+        let mut user_rows = Vec::with_capacity(users.len());
+        for user in users {
+            let (last_seen_at, avatar_mime): (i64, String) = conn.query_row(
+                "SELECT last_seen_at, avatar_mime FROM users WHERE id = ?1",
+                params![user.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let storage_bytes: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM nodes WHERE owner_id = ?1 AND kind = 'file'",
+                params![user.id],
+                |r| r.get(0),
+            )?;
+            user_rows.push(AdminUserSummary {
+                user,
+                last_seen_at,
+                storage_bytes: storage_bytes.max(0) as u64,
+                has_avatar: !avatar_mime.is_empty(),
+            });
+        }
+
+        let user_name = |id: &str| {
+            user_rows
+                .iter()
+                .find(|u| u.user.id == id)
+                .map(|u| u.user.display_name.clone())
+        };
+        let group_name = |id: &str| groups.iter().find(|g| g.id == id).map(|g| g.name.clone());
+
+        let mut stmt = conn.prepare(
+            "SELECT id, name, root_id, root_path, color, owner_id, created_at FROM spaces ORDER BY name ASC",
+        )?;
+        let spaces = stmt
+            .query_map([], |r| {
+                Ok(SpaceInfo {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    root_id: r.get(2)?,
+                    root_path: r.get(3)?,
+                    color: r.get(4)?,
+                    owner_id: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut space_rows = Vec::with_capacity(spaces.len());
+        for space in spaces {
+            let mut mstmt = conn.prepare(
+                "SELECT target_kind, target_id, permission FROM shares WHERE node_id = ?1 ORDER BY created_at ASC",
+            )?;
+            let members = mstmt
+                .query_map(params![space.root_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|(kind, target, permission)| {
+                    let name = if kind == "group" { group_name(&target) } else { user_name(&target) }
+                        .unwrap_or_else(|| target.clone());
+                    SpaceMember { target_kind: kind, target_id: target, name, permission }
+                })
+                .collect();
+            let prefix = format!("{}/", space.root_path.trim_end_matches('/'));
+            let storage_bytes: i64 = conn.query_row(
+                &format!("SELECT COALESCE(SUM(size), 0) FROM nodes WHERE kind = 'file' AND {}", below(1)),
+                params![prefix],
+                |r| r.get(0),
+            )?;
+            space_rows.push(AdminSpaceSummary {
+                owner_name: user_name(&space.owner_id).unwrap_or_default(),
+                space,
+                members,
+                storage_bytes: storage_bytes.max(0) as u64,
+            });
+        }
+
+        Ok(AdminOverview { users: user_rows, groups, spaces: space_rows })
+    }
+
+    /// All files at or below `path` (for search/thumbnail events).
+    pub fn files_in_subtree(&self, raw_path: &str) -> Result<Vec<NodeMetadata>, StorageError> {
+        let path = normalize_path(raw_path)?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at
+             FROM nodes WHERE kind = 'file' AND (path = ?1 OR {})",
+            below(2)
+        ))?;
+        let rows = stmt
+            .query_map(params![path, format!("{path}/")], row_to_node)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Bytes used by the files a user owns.
+    pub fn usage_for_user(&self, user_id: &str) -> Result<(u64, u64), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let (bytes, files): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM nodes WHERE kind = 'file' AND owner_id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((bytes.max(0) as u64, files.max(0) as u64))
+    }
+
+    /// Entries for a ZIP download of `path`: (name inside the archive,
+    /// blob file or `None` for a folder).
+    pub fn zip_entries(&self, raw_path: &str) -> Result<Vec<(String, Option<PathBuf>)>, StorageError> {
+        let path = normalize_path(raw_path)?;
+        let node = self.get_node(&path)?;
+        if node.kind == NodeKind::File {
+            return Ok(vec![(node.name, Some(self.blobs_dir.join(&node.id)))]);
+        }
+        let mut out = vec![(format!("{}/", node.name), None)];
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, path, kind FROM nodes WHERE {} ORDER BY path ASC",
+            below(1)
+        ))?;
+        let prefix = format!("{path}/");
+        let rows = stmt
+            .query_map(params![prefix], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, p, kind) in rows {
+            let rel = format!("{}/{}", node.name, &p[prefix.len()..]);
+            if kind == "directory" {
+                out.push((format!("{rel}/"), None));
+            } else {
+                out.push((rel, Some(self.blobs_dir.join(&id))));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Moves a node to the trash. Returns the entry and the files it held.
+    pub fn trash_node(&self, raw_path: &str, user_id: &str) -> Result<(TrashEntry, Vec<NodeMetadata>), StorageError> {
+        let path = normalize_path(raw_path)?;
+        if is_protected_path(&path) {
+            return Err(StorageError::Conflict("cannot move this item to the trash".to_string()));
+        }
+        let node = self.get_node(&path)?;
+        let files = self.files_in_subtree(&path)?;
+        let size = files.iter().map(|f| f.size).sum();
+        let id = Uuid::new_v4().to_string();
+        self.move_node(&path, &format!("{TRASH_ROOT}/{id}"), false)?;
+        let entry = TrashEntry {
+            id,
+            node_id: node.id,
+            name: node.name,
+            original_path: path,
+            kind: if node.kind == NodeKind::Directory { "directory" } else { "file" }.to_string(),
+            size,
+            deleted_by: user_id.to_string(),
+            deleted_at: now_unix(),
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO trash (id, node_id, name, original_path, kind, size, deleted_by, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                entry.id, entry.node_id, entry.name, entry.original_path, entry.kind,
+                entry.size as i64, entry.deleted_by, entry.deleted_at
+            ],
+        )?;
+        Ok((entry, files))
+    }
+
+    fn query_trash(&self, filter: &str, value: &dyn rusqlite::ToSql) -> Result<Vec<TrashEntry>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, node_id, name, original_path, kind, size, deleted_by, deleted_at
+             FROM trash WHERE {filter} ORDER BY deleted_at DESC"
+        ))?;
+        let rows = stmt
+            .query_map([value], |r| {
+                Ok(TrashEntry {
+                    id: r.get(0)?,
+                    node_id: r.get(1)?,
+                    name: r.get(2)?,
+                    original_path: r.get(3)?,
+                    kind: r.get(4)?,
+                    size: r.get::<_, i64>(5)?.max(0) as u64,
+                    deleted_by: r.get(6)?,
+                    deleted_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The trash of one user: what they deleted.
+    pub fn list_trash(&self, user_id: &str) -> Result<Vec<TrashEntry>, StorageError> {
+        self.query_trash("deleted_by = ?1", &user_id)
+    }
+
+    fn own_trash_entry(&self, id: &str, user_id: &str, role: UserRole) -> Result<TrashEntry, StorageError> {
+        let entry = self
+            .query_trash("id = ?1", &id)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StorageError::NotFound(id.to_string()))?;
+        if entry.deleted_by != user_id && role != UserRole::Admin {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(entry)
+    }
+
+    /// First free path for `name` in `dir`: "a.txt", "a (1).txt", …
+    fn free_path(&self, dir: &str, name: &str) -> String {
+        let join = |n: &str| if dir == "/" { format!("/{n}") } else { format!("{dir}/{n}") };
+        let candidate = join(name);
+        if self.get_node(&candidate).is_err() {
+            return candidate;
+        }
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name, ""),
+        };
+        for n in 1..10_000 {
+            let candidate = join(&format!("{stem} ({n}){ext}"));
+            if self.get_node(&candidate).is_err() {
+                return candidate;
+            }
+        }
+        join(&format!("{stem} ({}){ext}", Uuid::new_v4()))
+    }
+
+    /// Puts an item back where it was (or into the root if that folder is
+    /// gone); a name clash gets a " (1)" suffix.
+    pub fn restore_trash(
+        &self,
+        id: &str,
+        user_id: &str,
+        role: UserRole,
+    ) -> Result<(NodeMetadata, Vec<NodeMetadata>), StorageError> {
+        let entry = self.own_trash_entry(id, user_id, role)?;
+        let (parent, _) = split_parent(&entry.original_path);
+        let dir = match self.get_node(&parent) {
+            Ok(n) if n.kind == NodeKind::Directory && !is_trash_path(&n.path) => parent,
+            _ => "/".to_string(),
+        };
+        let target = self.free_path(&dir, &entry.name);
+        let (node, _) = self.move_node(&format!("{TRASH_ROOT}/{id}"), &target, false)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM trash WHERE id = ?1", params![id])?;
+        }
+        let files = self.files_in_subtree(&node.path)?;
+        Ok((node, files))
+    }
+
+    /// Deletes a trash item for good.
+    pub fn purge_trash(&self, id: &str, user_id: &str, role: UserRole) -> Result<(), StorageError> {
+        let entry = self.own_trash_entry(id, user_id, role)?;
+        self.purge_entry(&entry.id)
+    }
+
+    fn purge_entry(&self, id: &str) -> Result<(), StorageError> {
+        match self.delete_node(&format!("{TRASH_ROOT}/{id}")) {
+            Ok(_) | Err(StorageError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM trash WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn empty_trash(&self, user_id: &str) -> Result<usize, StorageError> {
+        let entries = self.list_trash(user_id)?;
+        for e in &entries {
+            self.purge_entry(&e.id)?;
+        }
+        Ok(entries.len())
+    }
+
+    /// Purges everything deleted before `cutoff` (unix seconds).
+    pub fn purge_expired_trash(&self, cutoff: i64) -> Result<usize, StorageError> {
+        let entries = self.query_trash("deleted_at < ?1", &cutoff)?;
+        for e in &entries {
+            self.purge_entry(&e.id)?;
+        }
+        Ok(entries.len())
     }
 
     pub fn list_shares_for_node(&self, node_id: &str) -> Result<Vec<ShareEntry>, StorageError> {
@@ -1618,6 +2128,23 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Result<NodeMetadata, rusqlite::Error> {
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
     })
+}
+
+fn compute_etag_file(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    let digest = hex::encode(hasher.finalize());
+    Ok((size, format!("\"{}\"", &digest[..16])))
 }
 
 fn compute_etag(data: &[u8]) -> String {

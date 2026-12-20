@@ -29,7 +29,7 @@ impl Config {
             tus_max_size: std::env::var("TUS_MAX_SIZE")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(100 * 1024 * 1024),
+                .unwrap_or(10 * 1024 * 1024 * 1024),
             ristretto_url: std::env::var("RISTRETTO_URL")
                 .ok()
                 .filter(|s| !s.is_empty()),

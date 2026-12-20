@@ -106,6 +106,68 @@ pub fn normalize_lang(raw: &str) -> &'static str {
     }
 }
 
+/// An item in the trash: the node lives under `/.trash/{id}` until it is
+/// restored or purged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub id: String,
+    pub node_id: String,
+    pub name: String,
+    pub original_path: String,
+    /// "file" or "directory".
+    pub kind: String,
+    pub size: u64,
+    pub deleted_by: String,
+    pub deleted_at: i64,
+}
+
+/// A user as shown in the admin area: account plus activity and usage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUserSummary {
+    #[serde(flatten)]
+    pub user: UserAccount,
+    /// Unix time of the last successful sign-in (password auth), 0 = never.
+    #[serde(default)]
+    pub last_seen_at: i64,
+    /// Total size of all files owned by the user.
+    #[serde(default)]
+    pub storage_bytes: u64,
+    #[serde(default)]
+    pub has_avatar: bool,
+}
+
+/// Who has access to a space: a user or group share on its root folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceMember {
+    pub target_kind: String,
+    pub target_id: String,
+    /// Display name of the user or name of the group.
+    pub name: String,
+    pub permission: String,
+}
+
+/// A space as shown in the admin area.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSpaceSummary {
+    #[serde(flatten)]
+    pub space: SpaceInfo,
+    /// Display name of the owner (empty if the owner no longer exists).
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub members: Vec<SpaceMember>,
+    #[serde(default)]
+    pub storage_bytes: u64,
+}
+
+/// Everything the admin area needs in one request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminOverview {
+    pub users: Vec<AdminUserSummary>,
+    pub groups: Vec<GroupInfo>,
+    pub spaces: Vec<AdminSpaceSummary>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
     pub id: String,

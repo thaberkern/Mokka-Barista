@@ -28,7 +28,18 @@ pub struct UpdateUserRequest {
     pub role: Option<String>,
     pub active: Option<bool>,
     pub lang: Option<String>,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct RenameGroupRequest {
+    pub name: String,
+}
+
+/// Error bodies the web UI maps to messages (409 Conflict).
+pub const ERR_SELF_LOCKOUT: &str = "cannot_lock_out_self";
+pub const ERR_LAST_ADMIN: &str = "last_admin";
 
 #[derive(Debug, Deserialize)]
 pub struct ResetPasswordRequest {
@@ -119,6 +130,30 @@ pub async fn update_user(
         },
         None => None,
     };
+    let target = match state.storage.get_user(&id) {
+        Ok(Some(u)) => u,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return map_storage_error(e),
+    };
+    let loses_admin = (role.is_some() && role != Some(UserRole::Admin)) || req.active == Some(false);
+    if loses_admin && target.role == UserRole::Admin && target.active {
+        // Admins can't demote or disable themselves, and one admin must stay.
+        if id == auth.user_id {
+            return (StatusCode::CONFLICT, ERR_SELF_LOCKOUT).into_response();
+        }
+        match state.storage.count_other_active_admins(&id) {
+            Ok(0) => return (StatusCode::CONFLICT, ERR_LAST_ADMIN).into_response(),
+            Ok(_) => {}
+            Err(e) => return map_storage_error(e),
+        }
+    }
+    if let Err(e) = state.storage.update_user_profile_fields(
+        &id,
+        req.display_name.as_deref(),
+        req.email.as_deref(),
+    ) {
+        return map_storage_error(e);
+    }
     match state
         .storage
         .update_user(&id, role, req.active, req.lang.as_deref())
@@ -195,6 +230,78 @@ pub async fn remove_group_member(
     }
     match state.storage.remove_group_member(&group_id, &user_id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn delete_user(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    if id == auth.user_id {
+        return (StatusCode::CONFLICT, ERR_SELF_LOCKOUT).into_response();
+    }
+    let target = match state.storage.get_user(&id) {
+        Ok(Some(u)) => u,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return map_storage_error(e),
+    };
+    if target.role == UserRole::Admin && target.active {
+        match state.storage.count_other_active_admins(&id) {
+            Ok(0) => return (StatusCode::CONFLICT, ERR_LAST_ADMIN).into_response(),
+            Ok(_) => {}
+            Err(e) => return map_storage_error(e),
+        }
+    }
+    // Files and spaces go to the admin who deletes the account.
+    match state.storage.delete_user(&id, &auth.user_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn rename_group(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(group_id): Path<String>,
+    Json(req): Json<RenameGroupRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state.storage.rename_group(&group_id, &req.name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn delete_group(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(group_id): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state.storage.delete_group(&group_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn overview(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state.storage.admin_overview() {
+        Ok(o) => Json(o).into_response(),
         Err(e) => map_storage_error(e),
     }
 }

@@ -5,15 +5,16 @@ pub mod ui;
 
 use axum::{
     Form, Json, Router,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mokkabarista_core::{
     dav_path,
-    model::{GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, UserAccount},
+    model::{AdminOverview, GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, TrashEntry, UserAccount},
     wopi::WopiSessionResponse,
 };
 use reqwest::Client;
@@ -140,6 +141,40 @@ pub struct PathQuery {
     pub path: String,
     #[serde(default)]
     pub saved: Option<String>,
+    /// `1`: send as attachment (download) instead of inline.
+    #[serde(default)]
+    pub dl: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PathsJson {
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IdsJson {
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransferJson {
+    pub paths: Vec<String>,
+    pub dst_dir: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ZipForm {
+    pub paths: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TrashItemForm {
+    #[serde(default)]
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,22 +239,47 @@ pub struct UnshareForm {
 pub struct CreateUserForm {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub confirm_password: Option<String>,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default = "default_user_role")]
     pub role: String,
     #[serde(default = "default_lang")]
     pub lang: String,
 }
 
+fn default_user_role() -> String {
+    "user".to_string()
+}
+
+/// Every field is optional: locked fields are not sent by the edit dialog.
 #[derive(Debug, Deserialize)]
 pub struct UpdateUserForm {
-    pub role: String,
-    pub active: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub active: Option<String>,
     #[serde(default)]
     pub lang: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserActiveForm {
+    pub active: String,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ResetPasswordForm {
     pub password: String,
+    #[serde(default)]
+    pub confirm_password: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,7 +360,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/admin/users", post(admin_create_user))
         .route("/admin/users/{id}/update", post(admin_update_user))
         .route("/admin/users/{id}/password", post(admin_reset_password))
+        .route("/admin/users/{id}/active", post(admin_set_user_active))
+        .route("/admin/users/{id}/delete", post(admin_delete_user))
         .route("/admin/groups", post(admin_create_group))
+        .route("/admin/groups/{id}/rename", post(admin_rename_group))
+        .route("/admin/groups/{id}/delete", post(admin_delete_group))
         .route("/admin/groups/{id}/members", post(admin_add_group_member))
         .route(
             "/admin/groups/{id}/members/remove",
@@ -312,6 +376,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/actions/delete", post(action_delete))
         .route("/actions/transfer", post(action_transfer))
         .route("/actions/spaces", post(action_create_space))
+        .route("/trash", get(trash_page))
+        .route("/actions/trash/restore", post(action_trash_restore))
+        .route("/actions/trash/purge", post(action_trash_purge))
+        .route("/actions/trash/empty", post(action_trash_empty))
+        .route("/tus", any(tus_root))
+        .route("/tus/{id}", any(tus_item))
+        .route("/api/fs/trash", post(api_fs_trash))
+        .route("/api/fs/restore", post(api_fs_restore))
+        .route("/api/fs/transfer", post(api_fs_transfer))
+        .route("/api/fs/mkdirs", post(api_fs_mkdirs))
+        .route("/api/children", get(api_children))
+        .route("/api/zip", post(api_zip))
+        .route("/api/usage", get(api_usage))
         .route("/api/download", get(api_download))
         .route("/api/thumbnails/{node_id}", get(api_thumbnail))
         .route("/api/search", get(api_search))
@@ -807,7 +884,7 @@ async fn action_rename(
                 .request(method, &url)
                 .header(header::AUTHORIZATION, &auth_hdr)
                 .header("destination", dest_url)
-                .header("overwrite", "T")
+                .header("overwrite", "F")
                 .send()
                 .await;
         }
@@ -841,15 +918,7 @@ async fn action_bulk(
 
     match form.action.as_str() {
         "delete" => {
-            for p in paths {
-                let url = format!("{base}/dav{}", dav_path::encode_path(&p));
-                let _ = state
-                    .client
-                    .delete(&url)
-                    .header(header::AUTHORIZATION, &auth_hdr)
-                    .send()
-                    .await;
-            }
+            let _ = boiler_trash(&state, &auth_hdr, &paths).await;
         }
         "favorite" => {
             for id in ids {
@@ -884,7 +953,7 @@ async fn action_bulk(
                         .request(method.clone(), &url)
                         .header(header::AUTHORIZATION, &auth_hdr)
                         .header("destination", dest_url)
-                        .header("overwrite", "T")
+                        .header("overwrite", "F")
                         .send()
                         .await;
                 }
@@ -1328,44 +1397,68 @@ async fn action_save_text(
     .into_response()
 }
 
-async fn admin_page(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
-    };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
-    }
-    let users_url = format!("{}/api/admin/users", state.config.boiler_url.trim_end_matches('/'));
-    let groups_url = format!("{}/api/admin/groups", state.config.boiler_url.trim_end_matches('/'));
-
-    let users: Vec<UserAccount> = match state
-        .client
-        .get(&users_url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let groups: Vec<GroupInfo> = match state
-        .client
-        .get(&groups_url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let spaces = fetch_spaces(&state, &auth_hdr).await;
-    Html(ui::render_admin_html(&me, &spaces, &users, &groups)).into_response()
+#[derive(Debug, Deserialize, Default)]
+pub struct AdminQuery {
+    #[serde(default)]
+    pub tab: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
-async fn admin_create_user(
+/// Session check for admin actions: returns boiler's Authorization header.
+async fn require_admin_session(state: &AppState, headers_map: &HeaderMap) -> Result<String, Response> {
+    let Some((auth_hdr, me)) = require_session(state, headers_map).await else {
+        return Err(Redirect::to("/login").into_response());
+    };
+    if me.role != "admin" {
+        return Err((StatusCode::FORBIDDEN, "Admin role required").into_response());
+    }
+    Ok(auth_hdr)
+}
+
+/// Calls a boiler admin endpoint; returns status code and body text.
+async fn boiler_admin_call(
+    state: &AppState,
+    auth_hdr: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Option<(u16, String)> {
+    let url = format!("{}{path}", state.config.boiler_url.trim_end_matches('/'));
+    let mut req = state.client.request(method, &url).header(header::AUTHORIZATION, auth_hdr);
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let resp = req.send().await.ok()?;
+    let code = resp.status().as_u16();
+    Some((code, resp.text().await.unwrap_or_default()))
+}
+
+fn admin_redirect(tab: &str, status: &str) -> Response {
+    Redirect::to(&format!("/admin?tab={tab}&status={status}")).into_response()
+}
+
+/// Maps a boiler answer to a `?status=` key on the admin page.
+fn admin_outcome(res: Option<(u16, String)>, tab: &str, ok: &str, conflict: &str) -> Response {
+    let status = match &res {
+        Some((c, _)) if (200..300).contains(c) => ok,
+        Some((409, body)) if body == "cannot_lock_out_self" => "self_lockout",
+        Some((409, body)) if body == "last_admin" => "last_admin",
+        Some((409, _)) => conflict,
+        Some((400, _)) => "invalid",
+        _ => "admin_err",
+    };
+    admin_redirect(tab, status)
+}
+
+fn enc(id: &str) -> String {
+    urlencoding::encode(id).into_owned()
+}
+
+async fn admin_page(
     State(state): State<AppState>,
     headers_map: HeaderMap,
-    Form(form): Form<CreateUserForm>,
+    Query(q): Query<AdminQuery>,
 ) -> Response {
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
@@ -1373,20 +1466,61 @@ async fn admin_create_user(
     if me.role != "admin" {
         return (StatusCode::FORBIDDEN, "Admin role required").into_response();
     }
-    let url = format!("{}/api/admin/users", state.config.boiler_url.trim_end_matches('/'));
-    let _ = state
+    let url = format!("{}/api/admin/overview", state.config.boiler_url.trim_end_matches('/'));
+    let overview: AdminOverview = match state
         .client
-        .post(&url)
+        .get(&url)
         .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({
-            "username": form.username,
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => AdminOverview::default(),
+    };
+    let spaces = fetch_spaces(&state, &auth_hdr).await;
+    let tab = match q.tab.as_deref() {
+        Some("groups") => "groups",
+        Some("spaces") => "spaces",
+        _ => "users",
+    };
+    Html(ui::render_admin_html(&me, &spaces, &overview, tab, q.status.as_deref())).into_response()
+}
+
+async fn admin_create_user(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Form(form): Form<CreateUserForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let username = form.username.trim();
+    if username.is_empty() {
+        return admin_redirect("users", "invalid");
+    }
+    if form.password.chars().count() < MIN_PASSWORD_LEN {
+        return admin_redirect("users", "pw_short");
+    }
+    if form.confirm_password.as_deref().is_some_and(|c| c != form.password) {
+        return admin_redirect("users", "pw_mismatch");
+    }
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::POST,
+        "/api/admin/users",
+        Some(serde_json::json!({
+            "username": username,
             "password": form.password,
+            "display_name": form.display_name.trim(),
+            "email": form.email.trim(),
             "role": form.role,
             "lang": form.lang
-        }))
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+        })),
+    )
+    .await;
+    admin_outcome(res, "users", "user_created", "user_exists")
 }
 
 async fn admin_update_user(
@@ -1395,26 +1529,58 @@ async fn admin_update_user(
     Path(id): Path<String>,
     Form(form): Form<UpdateUserForm>,
 ) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
+    let mut body = serde_json::Map::new();
+    if let Some(role) = form.role {
+        body.insert("role".into(), role.into());
     }
+    if let Some(active) = form.active {
+        body.insert("active".into(), (active == "true").into());
+    }
+    if let Some(lang) = form.lang {
+        body.insert("lang".into(), lang.into());
+    }
+    if let Some(name) = form.display_name {
+        body.insert("display_name".into(), name.trim().into());
+    }
+    if let Some(email) = form.email {
+        body.insert("email".into(), email.trim().into());
+    }
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::PATCH,
+        &format!("/api/admin/users/{}", enc(&id)),
+        Some(serde_json::Value::Object(body)),
+    )
+    .await;
+    admin_outcome(res, "users", "user_updated", "invalid")
+}
+
+async fn admin_set_user_active(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<UserActiveForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let active = form.active == "true";
-    let url = format!(
-        "{}/api/admin/users/{}",
-        state.config.boiler_url.trim_end_matches('/'),
-        urlencoding::encode(&id)
-    );
-    let _ = state
-        .client
-        .patch(&url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({ "role": form.role, "active": active, "lang": form.lang }))
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::PATCH,
+        &format!("/api/admin/users/{}", enc(&id)),
+        Some(serde_json::json!({ "active": active })),
+    )
+    .await;
+    let ok = if active { "user_enabled" } else { "user_disabled" };
+    admin_outcome(res, "users", ok, "invalid")
 }
 
 async fn admin_reset_password(
@@ -1423,25 +1589,45 @@ async fn admin_reset_password(
     Path(id): Path<String>,
     Form(form): Form<ResetPasswordForm>,
 ) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
+    if form.password.chars().count() < MIN_PASSWORD_LEN {
+        return admin_redirect("users", "pw_short");
     }
-    let url = format!(
-        "{}/api/admin/users/{}/password",
-        state.config.boiler_url.trim_end_matches('/'),
-        urlencoding::encode(&id)
-    );
-    let _ = state
-        .client
-        .post(&url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({ "password": form.password }))
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+    if form.confirm_password.as_deref().is_some_and(|c| c != form.password) {
+        return admin_redirect("users", "pw_mismatch");
+    }
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::POST,
+        &format!("/api/admin/users/{}/password", enc(&id)),
+        Some(serde_json::json!({ "password": form.password })),
+    )
+    .await;
+    admin_outcome(res, "users", "pw_reset", "invalid")
+}
+
+async fn admin_delete_user(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::DELETE,
+        &format!("/api/admin/users/{}", enc(&id)),
+        None,
+    )
+    .await;
+    admin_outcome(res, "users", "user_deleted", "invalid")
 }
 
 async fn admin_create_group(
@@ -1449,21 +1635,66 @@ async fn admin_create_group(
     headers_map: HeaderMap,
     Form(form): Form<CreateGroupForm>,
 ) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
+    if form.name.trim().is_empty() {
+        return admin_redirect("groups", "invalid");
     }
-    let url = format!("{}/api/admin/groups", state.config.boiler_url.trim_end_matches('/'));
-    let _ = state
-        .client
-        .post(&url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({ "name": form.name }))
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::POST,
+        "/api/admin/groups",
+        Some(serde_json::json!({ "name": form.name.trim() })),
+    )
+    .await;
+    admin_outcome(res, "groups", "group_created", "group_exists")
+}
+
+async fn admin_rename_group(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(group_id): Path<String>,
+    Form(form): Form<CreateGroupForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if form.name.trim().is_empty() {
+        return admin_redirect("groups", "invalid");
+    }
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::PATCH,
+        &format!("/api/admin/groups/{}", enc(&group_id)),
+        Some(serde_json::json!({ "name": form.name.trim() })),
+    )
+    .await;
+    admin_outcome(res, "groups", "group_renamed", "group_exists")
+}
+
+async fn admin_delete_group(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(group_id): Path<String>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::DELETE,
+        &format!("/api/admin/groups/{}", enc(&group_id)),
+        None,
+    )
+    .await;
+    admin_outcome(res, "groups", "group_deleted", "invalid")
 }
 
 async fn admin_add_group_member(
@@ -1472,25 +1703,19 @@ async fn admin_add_group_member(
     Path(group_id): Path<String>,
     Form(form): Form<GroupMemberForm>,
 ) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
-    }
-    let url = format!(
-        "{}/api/admin/groups/{}/members",
-        state.config.boiler_url.trim_end_matches('/'),
-        urlencoding::encode(&group_id)
-    );
-    let _ = state
-        .client
-        .post(&url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({ "user_id": form.user_id }))
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::POST,
+        &format!("/api/admin/groups/{}/members", enc(&group_id)),
+        Some(serde_json::json!({ "user_id": form.user_id })),
+    )
+    .await;
+    admin_outcome(res, "groups", "member_added", "invalid")
 }
 
 async fn admin_remove_group_member(
@@ -1499,25 +1724,19 @@ async fn admin_remove_group_member(
     Path(group_id): Path<String>,
     Form(form): Form<GroupMemberForm>,
 ) -> Response {
-    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
-        return Redirect::to("/login").into_response();
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
     };
-    if me.role != "admin" {
-        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
-    }
-    let url = format!(
-        "{}/api/admin/groups/{}/members/{}",
-        state.config.boiler_url.trim_end_matches('/'),
-        urlencoding::encode(&group_id),
-        urlencoding::encode(&form.user_id)
-    );
-    let _ = state
-        .client
-        .delete(&url)
-        .header(header::AUTHORIZATION, &auth_hdr)
-        .send()
-        .await;
-    Redirect::to("/admin").into_response()
+    let res = boiler_admin_call(
+        &state,
+        &auth_hdr,
+        reqwest::Method::DELETE,
+        &format!("/api/admin/groups/{}/members/{}", enc(&group_id), enc(&form.user_id)),
+        None,
+    )
+    .await;
+    admin_outcome(res, "groups", "member_removed", "invalid")
 }
 
 async fn action_mkdir(
@@ -1672,13 +1891,7 @@ async fn action_delete(
     let target = normalize_rel(&form.path);
     let back = normalize_rel(&form.back);
     if target != "/" {
-        let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&target));
-        let _ = state
-            .client
-            .delete(&url)
-            .header(header::AUTHORIZATION, &auth_hdr)
-            .send()
-            .await;
+        let _ = boiler_trash(&state, &auth_hdr, &[target]).await;
     }
     Redirect::to(&browse_href(&back)).into_response()
 }
@@ -1717,8 +1930,11 @@ async fn api_download(
     headers_map: HeaderMap,
     Query(q): Query<PathQuery>,
 ) -> Response {
-    let auth_hdr = extract_cookie_auth(&headers_map)
-        .unwrap_or_else(|| format!("Bearer {}", state.config.boiler_auth_token));
+    // Only with the user's own login: a fallback to the service token
+    // would hand out every file to anyone without a session.
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return (StatusCode::UNAUTHORIZED, "login required").into_response();
+    };
     let rel = normalize_rel(&q.path);
     let url = format!("{}/dav{}", state.config.boiler_url.trim_end_matches('/'), dav_path::encode_path(&rel));
     let Ok(resp) = state
@@ -1730,23 +1946,44 @@ async fn api_download(
     else {
         return (StatusCode::BAD_GATEWAY, "boiler unreachable").into_response();
     };
+    let attachment = q.dl.as_deref() == Some("1");
+    let name = rel.rsplit('/').next().unwrap_or("download").to_string();
+    stream_response(resp, attachment.then_some(name.as_str()))
+}
+
+/// Passes a boiler response through without buffering it.
+fn stream_response(resp: reqwest::Response, attachment: Option<&str>) -> Response {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let ctype = resp
+    let mut out = Response::builder().status(status);
+    for h in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ETAG, header::LAST_MODIFIED, header::CONTENT_DISPOSITION] {
+        if let Some(v) = resp.headers().get(&h) {
+            out = out.header(h, v.clone());
+        }
+    }
+    if let Some(name) = attachment.filter(|_| status.is_success()) {
+        let ascii: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || ".-_ ()".contains(c) { c } else { '_' })
+            .collect();
+        out = out.header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", urlencoding::encode(name)),
+        );
+    }
+    out = out.header("x-content-type-options", "nosniff");
+    // Files are served from crema's origin: an uploaded HTML or SVG file
+    // opened directly must not run scripts here. The PDF viewer would be
+    // blocked by the sandbox, so PDFs are left out.
+    let is_pdf = resp
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    match resp.bytes().await {
-        Ok(b) => {
-            let mut res = (status, b.to_vec()).into_response();
-            if let Ok(hv) = HeaderValue::from_str(&ctype) {
-                res.headers_mut().insert(header::CONTENT_TYPE, hv);
-            }
-            res
-        }
-        Err(_) => (StatusCode::BAD_GATEWAY, "read error").into_response(),
+        .is_some_and(|v| v.starts_with("application/pdf"));
+    if !is_pdf {
+        out = out.header("content-security-policy", "sandbox");
     }
+    out.body(Body::from_stream(resp.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
 async fn api_thumbnail(
@@ -1935,4 +2172,333 @@ fn browse_href(path: &str) -> String {
     } else {
         format!("/browse{norm}")
     }
+}
+
+// ---------- Papierkorb, Uploads, Ordnerbaum ----------
+
+fn boiler_base(state: &AppState) -> &str {
+    state.config.boiler_url.trim_end_matches('/')
+}
+
+/// Moves paths to boiler's trash; returns the created entries.
+async fn boiler_trash(state: &AppState, auth_hdr: &str, paths: &[String]) -> Option<(u16, serde_json::Value)> {
+    let resp = state
+        .client
+        .post(format!("{}/api/trash", boiler_base(state)))
+        .header(header::AUTHORIZATION, auth_hdr)
+        .json(&serde_json::json!({ "paths": paths }))
+        .send()
+        .await
+        .ok()?;
+    let status = resp.status().as_u16();
+    Some((status, resp.json().await.unwrap_or(serde_json::Value::Null)))
+}
+
+fn json_status(status: StatusCode, value: serde_json::Value) -> Response {
+    (status, Json(value)).into_response()
+}
+
+fn unauthorized() -> Response {
+    json_status(StatusCode::UNAUTHORIZED, serde_json::json!({ "error": "login required" }))
+}
+
+async fn trash_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<StatusQuery>,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let spaces = fetch_spaces(&state, &auth_hdr).await;
+    let entries: Vec<TrashEntry> = match state
+        .client
+        .get(format!("{}/api/trash", boiler_base(&state)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    Html(ui::render_trash_html(&me, &spaces, &entries, q.status.as_deref())).into_response()
+}
+
+async fn trash_action(state: &AppState, headers_map: &HeaderMap, method: Method, suffix: &str, ok: &str) -> Response {
+    let Some((auth_hdr, _)) = require_session(state, headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let res = state
+        .client
+        .request(method, format!("{}/api/trash{suffix}", boiler_base(state)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await;
+    let status = match res {
+        Ok(r) if r.status().is_success() => ok,
+        _ => "trash_error",
+    };
+    redirect_with_status("/trash", status)
+}
+
+async fn action_trash_restore(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Form(form): Form<TrashItemForm>,
+) -> Response {
+    let suffix = format!("/{}/restore", urlencoding::encode(&form.id));
+    trash_action(&state, &headers_map, Method::POST, &suffix, "trash_restored").await
+}
+
+async fn action_trash_purge(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Form(form): Form<TrashItemForm>,
+) -> Response {
+    let suffix = format!("/{}", urlencoding::encode(&form.id));
+    trash_action(&state, &headers_map, Method::DELETE, &suffix, "trash_purged").await
+}
+
+async fn action_trash_empty(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+    trash_action(&state, &headers_map, Method::DELETE, "", "trash_emptied").await
+}
+
+/// `POST /api/fs/trash` `{paths}` → boiler's answer (`items`, `failed`).
+async fn api_fs_trash(State(state): State<AppState>, headers_map: HeaderMap, Json(req): Json<PathsJson>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    let paths: Vec<String> = req.paths.iter().map(|p| normalize_rel(p)).filter(|p| p != "/").collect();
+    match boiler_trash(&state, &auth_hdr, &paths).await {
+        Some((code, body)) => json_status(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), body),
+        None => json_status(StatusCode::BAD_GATEWAY, serde_json::json!({ "error": "boiler unreachable" })),
+    }
+}
+
+/// `POST /api/fs/restore` `{ids}`: undo for a delete.
+async fn api_fs_restore(State(state): State<AppState>, headers_map: HeaderMap, Json(req): Json<IdsJson>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    let mut restored = 0;
+    for id in &req.ids {
+        let url = format!("{}/api/trash/{}/restore", boiler_base(&state), urlencoding::encode(id));
+        if let Ok(r) = state.client.post(url).header(header::AUTHORIZATION, &auth_hdr).send().await {
+            if r.status().is_success() {
+                restored += 1;
+            }
+        }
+    }
+    json_status(StatusCode::OK, serde_json::json!({ "restored": restored }))
+}
+
+fn join_path(dir: &str, name: &str) -> String {
+    if dir == "/" { format!("/{name}") } else { format!("{dir}/{name}") }
+}
+
+/// `POST /api/fs/transfer` `{paths, dst_dir, mode}`: move or copy without
+/// overwriting anything; reports what failed.
+async fn api_fs_transfer(State(state): State<AppState>, headers_map: HeaderMap, Json(req): Json<TransferJson>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    let dst_dir = normalize_rel(&req.dst_dir);
+    let method = Method::from_bytes(if req.mode == "copy" { b"COPY" } else { b"MOVE" }).unwrap();
+    let base = boiler_base(&state);
+    let mut done = 0;
+    let mut failed = Vec::new();
+    for raw in &req.paths {
+        let src = normalize_rel(raw);
+        let name = src.rsplit('/').next().unwrap_or("").to_string();
+        let dst = join_path(&dst_dir, &name);
+        if src == "/" || name.is_empty() || dst == src || dst_dir.starts_with(&format!("{src}/")) || dst_dir == src {
+            failed.push(name);
+            continue;
+        }
+        let res = state
+            .client
+            .request(method.clone(), format!("{base}/dav{}", dav_path::encode_path(&src)))
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .header("destination", format!("{base}/dav{}", dav_path::encode_path(&dst)))
+            .header("overwrite", "F")
+            .send()
+            .await;
+        match res {
+            Ok(r) if r.status().is_success() => done += 1,
+            _ => failed.push(name),
+        }
+    }
+    json_status(StatusCode::OK, serde_json::json!({ "done": done, "failed": failed }))
+}
+
+/// `POST /api/fs/mkdirs` `{paths}`: creates folders (and their parents)
+/// before a folder upload; existing ones are fine.
+async fn api_fs_mkdirs(State(state): State<AppState>, headers_map: HeaderMap, Json(req): Json<PathsJson>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    let mut all = std::collections::BTreeSet::new();
+    for raw in &req.paths {
+        let p = normalize_rel(raw);
+        let mut cur = String::new();
+        for seg in p.split('/').filter(|s| !s.is_empty()) {
+            cur.push('/');
+            cur.push_str(seg);
+            all.insert(cur.clone());
+        }
+    }
+    let mut dirs: Vec<String> = all.into_iter().collect();
+    dirs.sort_by_key(|d| d.matches('/').count());
+    let mkcol = Method::from_bytes(b"MKCOL").unwrap();
+    let mut failed = Vec::new();
+    for d in dirs {
+        let res = state
+            .client
+            .request(mkcol.clone(), format!("{}/dav{}", boiler_base(&state), dav_path::encode_path(&d)))
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .send()
+            .await;
+        // 405: already exists.
+        match res {
+            Ok(r) if r.status().is_success() || r.status().as_u16() == 405 => {}
+            _ => failed.push(d),
+        }
+    }
+    let status = if failed.is_empty() { StatusCode::OK } else { StatusCode::CONFLICT };
+    json_status(status, serde_json::json!({ "failed": failed }))
+}
+
+/// `GET /api/children?path=`: entries of a folder (folder tree, conflicts).
+async fn api_children(State(state): State<AppState>, headers_map: HeaderMap, Query(q): Query<PathQuery>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    let rel = normalize_rel(&q.path);
+    match fetch_propfind(&state, &auth_hdr, &rel).await {
+        Ok(entries) => {
+            let mut list: Vec<serde_json::Value> = entries
+                .into_iter()
+                .filter(|e| !(rel == "/" && e.path == "/spaces"))
+                .map(|e| serde_json::json!({ "name": e.name, "path": e.path, "is_dir": e.is_dir }))
+                .collect();
+            list.sort_by(|a, b| {
+                b["is_dir"].as_bool().cmp(&a["is_dir"].as_bool()).then_with(|| {
+                    a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+                })
+            });
+            json_status(StatusCode::OK, serde_json::Value::Array(list))
+        }
+        Err(_) => json_status(StatusCode::NOT_FOUND, serde_json::json!([])),
+    }
+}
+
+/// `POST /api/zip` (form field `paths`, one per line): streamed ZIP.
+async fn api_zip(State(state): State<AppState>, headers_map: HeaderMap, Form(form): Form<ZipForm>) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return Redirect::to("/login").into_response();
+    };
+    let paths: Vec<String> = form
+        .paths
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_rel)
+        .filter(|p| p != "/")
+        .collect();
+    match state
+        .client
+        .post(format!("{}/api/zip", boiler_base(&state)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .json(&serde_json::json!({ "paths": paths }))
+        .send()
+        .await
+    {
+        Ok(resp) => stream_response(resp, None),
+        Err(_) => (StatusCode::BAD_GATEWAY, "boiler unreachable").into_response(),
+    }
+}
+
+/// `GET /api/usage`: storage used by the signed-in user.
+async fn api_usage(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    match state
+        .client
+        .get(format!("{}/api/me/usage", boiler_base(&state)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            json_status(StatusCode::OK, r.json().await.unwrap_or(serde_json::Value::Null))
+        }
+        _ => json_status(StatusCode::BAD_GATEWAY, serde_json::Value::Null),
+    }
+}
+
+const TUS_REQUEST_HEADERS: &[&str] = &[
+    "tus-resumable",
+    "upload-length",
+    "upload-metadata",
+    "upload-offset",
+    "upload-defer-length",
+    "content-type",
+];
+const TUS_RESPONSE_HEADERS: &[&str] = &[
+    "tus-resumable",
+    "tus-version",
+    "tus-extension",
+    "tus-max-size",
+    "upload-offset",
+    "upload-length",
+    "cache-control",
+];
+
+/// Forwards a TUS request to boiler with the user's credentials, so the
+/// browser uploads in resumable chunks with boiler's permission checks.
+async fn tus_forward(state: &AppState, headers_map: &HeaderMap, method: Method, id: Option<&str>, body: Bytes) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(headers_map) else {
+        return unauthorized();
+    };
+    let url = match id {
+        Some(id) => format!("{}/tus/{}", boiler_base(state), urlencoding::encode(id)),
+        None => format!("{}/tus", boiler_base(state)),
+    };
+    let mut req = state.client.request(method, url).header(header::AUTHORIZATION, &auth_hdr);
+    for name in TUS_REQUEST_HEADERS {
+        if let Some(v) = headers_map.get(*name) {
+            req = req.header(*name, v.clone());
+        }
+    }
+    let Ok(resp) = req.body(body).send().await else {
+        return (StatusCode::BAD_GATEWAY, "boiler unreachable").into_response();
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut out = Response::builder().status(status);
+    for name in TUS_RESPONSE_HEADERS {
+        if let Some(v) = resp.headers().get(*name) {
+            out = out.header(*name, v.clone());
+        }
+    }
+    if let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+        let upload_id = loc.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        out = out.header(header::LOCATION, format!("/tus/{upload_id}"));
+    }
+    let bytes = resp.bytes().await.unwrap_or_default();
+    out.body(Body::from(bytes)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+async fn tus_root(State(state): State<AppState>, method: Method, headers_map: HeaderMap, body: Bytes) -> Response {
+    tus_forward(&state, &headers_map, method, None, body).await
+}
+
+async fn tus_item(
+    State(state): State<AppState>,
+    method: Method,
+    headers_map: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    tus_forward(&state, &headers_map, method, Some(&id), body).await
 }
