@@ -646,13 +646,8 @@ iframe { width: 100%; height: 78vh; border: 1px solid var(--border); border-radi
 }
 "#;
 
-pub const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="28" height="28" role="img" aria-label="Mokka Barista Logo">
-  <rect width="64" height="64" rx="14" fill="#13315C"/>
-  <path d="M18 28h22v12a11 11 0 0 1-22 0V28z" fill="#FFFFFF"/>
-  <path d="M40 31h4a5 5 0 0 1 0 10h-4" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
-  <path d="M23 19c0-3 3-4 3-7M31 19c0-3 3-4 3-7" fill="none" stroke="#3EE6B0" stroke-width="3" stroke-linecap="round"/>
-  <rect x="15" y="52" width="28" height="3.5" rx="1.75" fill="#8DA9C4"/>
-</svg>"##;
+pub const LOGO_SVG: &str = include_str!("../assets/brand/mokka-mark.svg");
+pub const FAVICON_SVG: &str = include_str!("../assets/brand/mokka-mark-small.svg");
 
 pub const FOLDER_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" style="flex-shrink:0" aria-hidden="true">
   <path d="M3 6a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v1H3V6z" fill="var(--oc-folder-stroke)"/>
@@ -895,7 +890,10 @@ function toggleDetails(force){
         "<!doctype html><html lang=\"{}\">\
         <head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
         <meta name=\"theme-color\" content=\"#0B2545\">\
+        <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"32x32\"/>\
         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\"/>\
+        <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"/>\
+        <link rel=\"manifest\" href=\"/manifest.webmanifest\"/>\
         <link rel=\"preload\" href=\"/assets/fonts/geist-latin.woff2\" as=\"font\" type=\"font/woff2\" crossorigin/>\
         <title>{title_esc} — Mokka Barista</title><style>{THEME_CSS}</style><script>{theme_js}</script></head>\
         <body>{main_shell}</body></html>",

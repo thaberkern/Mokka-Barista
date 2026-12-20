@@ -247,8 +247,12 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/favicon.svg", get(favicon_svg))
-        .route("/favicon.ico", get(favicon_svg))
-        .route("/logo.svg", get(favicon_svg))
+        .route("/favicon.ico", get(favicon_ico))
+        .route("/logo.svg", get(logo_svg))
+        .route("/apple-touch-icon.png", get(apple_touch_icon))
+        .route("/icon-192.png", get(icon_192))
+        .route("/icon-512.png", get(icon_512))
+        .route("/manifest.webmanifest", get(web_manifest))
         .route("/assets/fonts/geist-latin.woff2", get(font_geist))
         .route("/assets/fonts/geist-mono-latin.woff2", get(font_geist_mono))
         .route("/login", get(login_page).post(login_submit))
@@ -305,32 +309,76 @@ async fn healthz() -> impl IntoResponse {
 const GEIST_WOFF2: &[u8] = include_bytes!("../assets/fonts/geist-latin.woff2");
 const GEIST_MONO_WOFF2: &[u8] = include_bytes!("../assets/fonts/geist-mono-latin.woff2");
 
-fn font_response(bytes: &'static [u8]) -> Response {
-    let mut res = (StatusCode::OK, bytes).into_response();
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/brand/favicon.ico");
+const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../assets/brand/apple-touch-icon.png");
+const ICON_192_PNG: &[u8] = include_bytes!("../assets/brand/icon-192.png");
+const ICON_512_PNG: &[u8] = include_bytes!("../assets/brand/icon-512.png");
+
+const MANIFEST_JSON: &str = r##"{
+  "name": "Mokka Barista",
+  "short_name": "Mokka",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F7FA",
+  "theme_color": "#0B2545",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}"##;
+
+/// Im Binary eingebettete statische Datei mit Content-Type und Cache-Header.
+fn static_response(
+    body: impl IntoResponse,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
+    let mut res = body.into_response();
     res.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("font/woff2"));
-    res.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
     res
 }
 
+const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const CACHE_DAY: &str = "public, max-age=86400";
+
 async fn font_geist() -> Response {
-    font_response(GEIST_WOFF2)
+    static_response(GEIST_WOFF2, "font/woff2", CACHE_IMMUTABLE)
 }
 
 async fn font_geist_mono() -> Response {
-    font_response(GEIST_MONO_WOFF2)
+    static_response(GEIST_MONO_WOFF2, "font/woff2", CACHE_IMMUTABLE)
 }
 
-async fn favicon_svg() -> impl IntoResponse {
-    let mut res = (StatusCode::OK, ui::LOGO_SVG).into_response();
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-    );
-    res
+async fn favicon_svg() -> Response {
+    static_response(ui::FAVICON_SVG, "image/svg+xml; charset=utf-8", CACHE_DAY)
+}
+
+async fn logo_svg() -> Response {
+    static_response(ui::LOGO_SVG, "image/svg+xml; charset=utf-8", CACHE_DAY)
+}
+
+async fn favicon_ico() -> Response {
+    static_response(FAVICON_ICO, "image/x-icon", CACHE_DAY)
+}
+
+async fn apple_touch_icon() -> Response {
+    static_response(APPLE_TOUCH_ICON_PNG, "image/png", CACHE_DAY)
+}
+
+async fn icon_192() -> Response {
+    static_response(ICON_192_PNG, "image/png", CACHE_DAY)
+}
+
+async fn icon_512() -> Response {
+    static_response(ICON_512_PNG, "image/png", CACHE_DAY)
+}
+
+async fn web_manifest() -> Response {
+    static_response(MANIFEST_JSON, "application/manifest+json", CACHE_DAY)
 }
 
 async fn login_page(

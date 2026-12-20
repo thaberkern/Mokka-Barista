@@ -11,6 +11,14 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-crema] - 0.14.0 (2026-12-19)
+### Added
+- **Neues Icon & Favicon**: Bildmarke „Kaffeetasse mit Mint-Crema und Dampf“ auf marineblauer Kachel in drei SVG-Varianten (`crates/crema/assets/brand/`): volle Marke für Seitenleiste/Anmeldung, vereinfachte Marke für 16–48 px, randlose Variante für App-Icons.
+- Echtes `favicon.ico` (16/32/48 px) statt des bisher als `.ico` ausgelieferten SVGs, dazu `/apple-touch-icon.png` (180 px), `/icon-192.png`, `/icon-512.png` (maskable) und ein Web-App-Manifest unter `/manifest.webmanifest`.
+- Render-Skript `crates/crema/assets/brand/render.mjs` (Node + `sharp`) zum Neuerzeugen der Rasterdateien.
+### Changed
+- `/favicon.svg` liefert jetzt die vereinfachte Marke, `/logo.svg` die volle Marke; `ui::LOGO_SVG` wird per `include_str!` aus der SVG-Quelle eingebunden.
+
 ## [mokkabarista-crema] - 0.13.0 (2026-12-19)
 ### Changed
 - **Neues Design „Harbor Mint“** (übernommen aus StockHarbor): semantische Farb-Tokens für Hell/Dunkel (Mint-Akzent `#3EE6B0`, Marineblau `#0B2545`), Karten mit dezentem Schatten, Mint-Primärbuttons mit dunkler Schrift, überarbeitete Tabellen-, Menü-, Modal- und Formularstile. Die bisherigen `--oc-*`-Variablen bleiben als Aliase erhalten.
