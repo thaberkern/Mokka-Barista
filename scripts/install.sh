@@ -45,4 +45,4 @@ docker compose build
 echo "[4/4] Starte Stack im Hintergrund..."
 docker compose up -d
 
-echo "Installation abgeschlossen. Web-UI erreichbar unter http://localhost:3000"
+echo "Installation abgeschlossen. Web-UI erreichbar unter http://localhost:3001"

@@ -33,15 +33,15 @@ services:
       args:
         CRATE: mokkabarista-crema
     environment:
-      BIND_ADDR: 0.0.0.0:3000
+      BIND_ADDR: 0.0.0.0:3001
       BOILER_URL: http://boiler:8080
       RISTRETTO_URL: http://ristretto:8081
       CUPPING_URL: http://cupping:8082
       BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
     ports:
-      - "3000:3000"
+      - "3001:3001"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3

@@ -17,7 +17,7 @@ docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm cargo test -p mokkabari
 docker run --rm -v "$(pwd):/app" -w /app rust:1-bookworm sh -c "rustup component add clippy && cargo clippy --workspace --all-targets"
 ```
 
-Stack: `docker compose up --build`, validate with `docker compose config --quiet`, smoke-test a running stack with `./scripts/smoke_compose.sh`. Web UI on `:3000`, boiler on `:8080`, Collabora on `:9980`; default login `admin`/`admin`.
+Stack: `docker compose up --build`, validate with `docker compose config --quiet`, smoke-test a running stack with `./scripts/smoke_compose.sh`. Web UI on `:3001`, boiler on `:8080`, Collabora on `:9980`; default login `admin`/`admin`.
 
 ## Architecture
 

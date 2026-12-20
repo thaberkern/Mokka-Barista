@@ -2,7 +2,7 @@
 set -euo pipefail
 
 BOILER_URL="${BOILER_URL:-http://127.0.0.1:8080}"
-CREMA_URL="${CREMA_URL:-http://127.0.0.1:3000}"
+CREMA_URL="${CREMA_URL:-http://127.0.0.1:3001}"
 AUTH_TOKEN="${AUTH_TOKEN:-dev-token}"
 
 echo "[1/4] Validating compose.yaml..."

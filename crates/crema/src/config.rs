@@ -10,7 +10,7 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Self {
         Self {
-            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string()),
+            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string()),
             boiler_url: std::env::var("BOILER_URL")
                 .unwrap_or_else(|_| "http://boiler:8080".to_string()),
             ristretto_url: std::env::var("RISTRETTO_URL")

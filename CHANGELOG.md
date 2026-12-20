@@ -11,6 +11,10 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [mokkabarista-crema] - 0.14.1 (2026-12-20)
+### Changed
+- Web-UI läuft jetzt auf **Port `3001`** statt `3000`: Standardwert von `BIND_ADDR`, Port-Mapping und Healthcheck in `compose.yaml`, `scripts/install.sh`, `scripts/smoke_compose.sh` und README angepasst.
+
 ## [mokkabarista-crema] - 0.14.0 (2026-12-19)
 ### Added
 - **Neues Icon & Favicon**: Bildmarke „Kaffeetasse mit Mint-Crema und Dampf“ auf marineblauer Kachel in drei SVG-Varianten (`crates/crema/assets/brand/`): volle Marke für Seitenleiste/Anmeldung, vereinfachte Marke für 16–48 px, randlose Variante für App-Icons.

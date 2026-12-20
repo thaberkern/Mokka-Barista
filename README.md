@@ -10,7 +10,7 @@ Mokka Barista separates core storage, web UI, thumbnailing, full-text search, of
 |---|---|---|
 | **Core** | `mokkabarista-core` | Shared domain models, events, and OpenCloud/WebDAV/TUS/WOPI protocol types |
 | **Backend** | `mokkabarista-boiler` | File & SQLite metadata store, WebDAV, TUS, OCS, LibreGraph, WOPI, RBAC |
-| **Web UI** | `mokkabarista-crema` | Server-rendered Rust web interface (port `3000`) |
+| **Web UI** | `mokkabarista-crema` | Server-rendered Rust web interface (port `3001`) |
 | **Thumbnailer** | `mokkabarista-ristretto` | Signed caching facade in front of `imagor` |
 | **Image Engine** | `shumc/imagor` | Open-source image & PDF thumbnail processor (internal) |
 | **Search** | `mokkabarista-cupping` | Persistent `tantivy` full-text & partial-filename search index |
@@ -46,7 +46,7 @@ cd mokka_barista
 
 The install script creates `.env` with generated random secrets (if not already present), validates `compose.yaml`, builds the Rust services, and starts the stack in the background.
 
-- **Web UI**: `http://localhost:3000`
+- **Web UI**: `http://localhost:3001`
 - **Default login**: `admin` / `admin` *(change the password right after login under **Profile**)*
 
 ## Operations & Maintenance
