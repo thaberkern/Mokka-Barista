@@ -120,6 +120,7 @@ const THEME_CSS: &str = r#"
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 body {
   margin: 0;
@@ -418,6 +419,7 @@ code, pre, kbd { font-family: var(--font-mono); }
   text-decoration: none;
 }
 .menu-item:hover { background: var(--hover); text-decoration: none; }
+.menu-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
 
 .modal-backdrop {
   position: fixed;
@@ -622,6 +624,117 @@ iframe { width: 100%; height: 78vh; border: 1px solid var(--border); border-radi
 .login-card h1 { font-size: 1.35rem; margin: 0 0 .35rem; }
 .auth-langs { display: flex; gap: .25rem; }
 
+/* ---------- Profil & Einstellungen ---------- */
+.page-wrap { max-width: 920px; }
+.page-head { margin-bottom: 1.5rem; }
+.page-head h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+.page-head p { margin: 0; font-size: .9rem; }
+.alert {
+  display: flex; align-items: center; gap: .6rem;
+  padding: .7rem .9rem; margin-bottom: 1.25rem;
+  border-radius: 10px; border: 1px solid; font-size: .875rem; font-weight: 500;
+}
+.alert svg { flex-shrink: 0; }
+.alert .icon-btn { margin-left: auto; color: inherit; }
+.alert-ok { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent); color: var(--accent-text); }
+.alert-err { background: var(--neg-soft); border-color: color-mix(in srgb, var(--neg) 40%, transparent); color: var(--neg); }
+.badge {
+  display: inline-flex; align-items: center;
+  padding: .12rem .5rem; border-radius: 6px;
+  font-size: .72rem; font-weight: 600; letter-spacing: .02em;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+}
+.badge-accent { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+
+.profile-hero {
+  display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap;
+  padding: 1.25rem; margin-bottom: 1rem;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2);
+}
+.avatar-xl {
+  position: relative; width: 88px; height: 88px; border-radius: 9999px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--accent-fg); font-size: 1.75rem; font-weight: 600;
+  box-shadow: var(--accent-shadow); cursor: pointer;
+}
+.avatar-xl img { width: 100%; height: 100%; border-radius: 9999px; object-fit: cover; }
+.avatar-cam {
+  position: absolute; right: -2px; bottom: -2px; width: 30px; height: 30px; border-radius: 9999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface); color: var(--foreground); border: 1px solid var(--border-strong);
+  box-shadow: var(--card-shadow); transition: background-color .15s;
+}
+.avatar-xl:hover .avatar-cam { background: var(--accent-soft); color: var(--accent-text); }
+.avatar-xl:focus-within { box-shadow: var(--focus-ring); }
+.hero-text { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.hero-name { font-size: 1.2rem; font-weight: 600; letter-spacing: -0.01em; }
+.hero-meta { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .875rem; }
+.hero-actions { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: .4rem; }
+.hero-actions .row { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: flex-end; }
+.hero-actions form { margin: 0; }
+.hint { font-size: .78rem; color: var(--muted); }
+
+.set-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 1.5rem;
+  padding: 1.25rem 0; border-top: 1px solid var(--border);
+}
+.set-card:first-of-type { border-top: none; }
+.set-info h2 { font-size: 1rem; margin: 0 0 .3rem; }
+.set-info p { margin: 0; font-size: .85rem; color: var(--muted); line-height: 1.5; }
+.set-body { display: flex; flex-direction: column; gap: .9rem; min-width: 0; }
+.set-body form { display: flex; flex-direction: column; gap: .9rem; margin: 0; }
+.field { display: flex; flex-direction: column; gap: .35rem; }
+.field > label, .field-label { font-size: .8rem; font-weight: 500; color: var(--foreground); }
+.field input { width: 100%; }
+.field input[readonly] { background: var(--surface-2); color: var(--muted); }
+.form-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.pw-field { position: relative; display: flex; }
+.pw-field input { padding-right: 2.5rem; }
+.pw-field .icon-btn { position: absolute; right: .3rem; top: 50%; transform: translateY(-50%); }
+
+.choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .75rem; }
+.choice-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.choice-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.choice {
+  display: flex; flex-direction: column; gap: .55rem; padding: .6rem;
+  border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface);
+  color: var(--foreground); font: inherit; font-size: .85rem; font-weight: 500; text-align: left;
+  cursor: pointer; transition: border-color .15s, box-shadow .15s, background-color .15s;
+}
+.choice:hover { border-color: var(--muted); }
+.choice.active { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent-strong); background: var(--accent-soft); }
+.choice-label { display: flex; align-items: center; gap: .45rem; padding: 0 .15rem; }
+.choice-check { margin-left: auto; color: var(--accent-text); visibility: hidden; }
+.choice.active .choice-check { visibility: visible; }
+.choice.inline { flex-direction: row; align-items: center; padding: .7rem .8rem; }
+.choice.inline .choice-label { padding: 0; flex: 1; }
+.lang-code {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 22px;
+  border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border);
+  font-size: .7rem; font-weight: 700; letter-spacing: .04em; color: var(--muted);
+}
+/* Mini-Vorschau des Erscheinungsbilds */
+.theme-prev { height: 68px; border-radius: 8px; overflow: hidden; display: flex; border: 1px solid var(--border); }
+.theme-prev .tp-side { width: 26%; }
+.theme-prev .tp-main { flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+.theme-prev .tp-bar { height: 6px; border-radius: 3px; }
+.theme-prev .tp-btn { width: 34%; height: 8px; border-radius: 3px; background: #3EE6B0; }
+.tp-light .tp-side { background: #0B2545; }
+.tp-light .tp-main { background: #F5F7FA; }
+.tp-light .tp-bar { background: #D3D9E2; }
+.tp-dark .tp-side { background: #071020; }
+.tp-dark .tp-main { background: #0F1B2E; }
+.tp-dark .tp-bar { background: #2A3A54; }
+.tp-auto { position: relative; }
+.tp-auto .tp-half { display: flex; flex: 1; }
+.tp-auto .tp-half + .tp-half { position: absolute; inset: 0; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+
+.copy-field { display: flex; gap: .4rem; }
+.copy-field input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: .8rem; background: var(--surface-2); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; font-size: .875rem; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-weight: 500; }
+
 /* ---------- Mobil: Seitenleiste wird zur Kopfzeile mit Menü ---------- */
 @media (max-width: 860px) {
   .app { flex-direction: column; }
@@ -638,6 +751,9 @@ iframe { width: 100%; height: 78vh; border: 1px solid var(--border); border-radi
   .search-pill { min-width: 0; }
   .search-pill input { min-width: 0; }
   #file-table th:nth-child(4), #file-table td:nth-child(4) { display: none; }
+  .set-card { grid-template-columns: 1fr; gap: .9rem; }
+  .hero-actions { margin-left: 0; align-items: flex-start; width: 100%; }
+  .hero-actions .row { justify-content: flex-start; }
 }
 @media (max-width: 560px) {
   .search-btn { display: none; }
@@ -671,7 +787,16 @@ const SEARCH_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const LOGOUT_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>"##;
 const MENU_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>"##;
 const ADMIN_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"##;
-const SIDEBAR_ICON_SVG: &str =r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>"##;
+const SETTINGS_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+const USER_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>"##;
+const CAMERA_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>"##;
+const CHECK_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>"##;
+const CHECK_CIRCLE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>"##;
+const ALERT_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>"##;
+const SUN_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>"##;
+const MOON_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"##;
+const MONITOR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>"##;
+const SIDEBAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>"##;
 const CODE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>"##;
 const WYSIWYG_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>"##;
 const MORE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>"##;
@@ -711,6 +836,8 @@ fn shell_page(
         } else {
             html_escape(&initials)
         };
+        let prof_act = if active_nav == "profile" { " active" } else { "" };
+        let set_act = if active_nav == "settings" { " active" } else { "" };
         format!(
             "<div class=\"menu-wrap\">\
                <button type=\"button\" class=\"avatar\" onclick=\"toggleProfileMenu(event)\" title=\"{}\" aria-label=\"{}\">{avatar_inner}</button>\
@@ -719,10 +846,10 @@ fn shell_page(
                    <div style=\"font-weight:600;font-size:.9rem\">{}</div>\
                    <div class=\"muted\" style=\"font-size:.78rem\">@{}</div>\
                  </div>\
-                 <a class=\"menu-item\" href=\"/profile\">{}</a>\
-                 <a class=\"menu-item\" href=\"/settings\">{}</a>\
+                 <a class=\"menu-item{prof_act}\" href=\"/profile\">{USER_ICON_SVG}{}</a>\
+                 <a class=\"menu-item{set_act}\" href=\"/settings\">{SETTINGS_ICON_SVG}{}</a>\
                  <form method=\"post\" action=\"/logout\" style=\"margin:0\">\
-                   <button class=\"menu-item\" style=\"color:var(--oc-danger)\" type=\"submit\">{}</button>\
+                   <button class=\"menu-item\" style=\"color:var(--oc-danger)\" type=\"submit\">{LOGOUT_ICON_SVG}{}</button>\
                  </form>\
                </div>\
              </div>",
@@ -754,6 +881,8 @@ fn shell_page(
         let files_act = if active_nav == "files" { "active" } else { "" };
         let fav_act = if active_nav == "favorites" { "active" } else { "" };
         let shared_act = if active_nav == "shared" { "active" } else { "" };
+        let settings_nav_act = if active_nav == "settings" { " active" } else { "" };
+        let settings_label = txt.settings_title;
         let mut spaces_nav = String::new();
         for sp in spaces {
             let sp_icon = folder_icon_colored(&sp.color);
@@ -790,6 +919,7 @@ fn shell_page(
                      {admin_nav}\
                    </nav>\
                    <div class=\"side-foot\">\
+                     <a class=\"nav-item{settings_nav_act}\" href=\"/settings\">{SETTINGS_ICON_SVG}<span>{settings_label}</span></a>\
                      <form method=\"post\" action=\"/logout\"><button class=\"nav-item\" type=\"submit\">{LOGOUT_ICON_SVG}<span>{}</span></button></form>\
                      <div class=\"sidebar-footer\">Mokka Barista Web UI · v{version}</div>\
                    </div>\
@@ -1821,51 +1951,344 @@ pub fn render_search_html(
     shell_page(txt.search_title, Some(me), spaces, lang, "files", &body)
 }
 
-pub fn render_profile_html(me: &MeInfo, spaces: &[SpaceInfo]) -> String {
+/// Rückmeldung nach einer Aktion (`?status=<key>`); unbekannte Schlüssel werden ignoriert.
+fn status_alert(lang: Lang, status: Option<&str>) -> String {
+    let txt = t(lang);
+    let (ok, msg) = match status.unwrap_or("") {
+        "name_ok" => (true, txt.status_name_ok),
+        "name_err" => (false, txt.status_name_err),
+        "pw_ok" => (true, txt.status_pw_ok),
+        "pw_wrong" => (false, txt.status_pw_wrong),
+        "pw_mismatch" => (false, txt.status_pw_mismatch),
+        "pw_short" => (false, txt.status_pw_short),
+        "pw_err" => (false, txt.status_pw_err),
+        "avatar_ok" => (true, txt.status_avatar_ok),
+        "avatar_removed" => (true, txt.status_avatar_removed),
+        "avatar_err" => (false, txt.status_avatar_err),
+        _ => return String::new(),
+    };
+    let (class, icon, role) = if ok {
+        ("alert-ok", CHECK_CIRCLE_ICON_SVG, "status")
+    } else {
+        ("alert-err", ALERT_ICON_SVG, "alert")
+    };
+    // Die URL ohne ?status merken, damit ein Neuladen die Meldung nicht wiederholt
+    format!(
+        "<div class=\"alert {class}\" role=\"{role}\">{icon}<span>{msg}</span>\
+           <button type=\"button\" class=\"icon-btn\" onclick=\"this.parentElement.remove()\" aria-label=\"Close\">&times;</button>\
+         </div>\
+         <script>history.replaceState(null,'',location.pathname);</script>"
+    )
+}
+
+fn settings_card(title: &str, desc: &str, body: &str) -> String {
+    format!(
+        "<section class=\"set-card\">\
+           <div class=\"set-info\"><h2>{title}</h2><p>{desc}</p></div>\
+           <div class=\"set-body\">{body}</div>\
+         </section>"
+    )
+}
+
+fn password_field(name: &str, placeholder: &str, autocomplete: &str, minlength: bool, show_label: &str) -> String {
+    let id = format!("pw-{name}");
+    let min = if minlength {
+        format!(" minlength=\"{}\"", crate::MIN_PASSWORD_LEN)
+    } else {
+        String::new()
+    };
+    format!(
+        "<div class=\"field\"><label for=\"{id}\">{placeholder}</label>\
+           <div class=\"pw-field\">\
+             <input type=\"password\" id=\"{id}\" name=\"{name}\" autocomplete=\"{autocomplete}\" required{min}/>\
+             <button type=\"button\" class=\"icon-btn\" onclick=\"togglePw('{id}',this)\" title=\"{show_label}\" aria-label=\"{show_label}\" aria-pressed=\"false\">{WYSIWYG_ICON_SVG}</button>\
+           </div>\
+         </div>"
+    )
+}
+
+pub fn render_profile_html(me: &MeInfo, spaces: &[SpaceInfo], status: Option<&str>) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
     let disp = if me.display_name.trim().is_empty() { &me.username } else { &me.display_name };
-    let avatar_preview = if me.has_avatar {
-        format!("<img src=\"/api/avatar/{}\" alt=\"\" style=\"width:64px;height:64px;border-radius:9999px;object-fit:cover\"/>", urlencoding::encode(&me.user_id))
+    let initials: String = me.username.chars().take(2).collect::<String>().to_ascii_uppercase();
+    let avatar_inner = if me.has_avatar {
+        format!(
+            "<img id=\"avatar-img\" src=\"/api/avatar/{}\" alt=\"\"/>",
+            urlencoding::encode(&me.user_id)
+        )
     } else {
-        let init: String = me.username.chars().take(2).collect::<String>().to_ascii_uppercase();
-        format!("<span class=\"avatar\" style=\"width:64px;height:64px;font-size:1.25rem;border:1px solid var(--oc-border)\">{}</span>", html_escape(&init))
+        format!(
+            "<span id=\"avatar-initials\">{}</span><img id=\"avatar-img\" alt=\"\" hidden/>",
+            html_escape(&initials)
+        )
     };
-    let body = format!(
-        "<p><a class=\"chip-action\" href=\"/\">&larr; {}</a></p>\
-        <h2>{}</h2>\
-        <div class=\"inline-panel\" style=\"gap:1rem\">{avatar_preview}<div><div style=\"font-weight:600\">{}</div><div class=\"muted\">@{}</div></div></div>\
-        <h3>{}</h3>\
-        <form method=\"post\" action=\"/profile/name\" class=\"inline-panel\"><input name=\"display_name\" value=\"{}\" required/><button class=\"btn-primary\" type=\"submit\">{}</button></form>\
-        <h3>{}</h3>\
-        <form method=\"post\" action=\"/profile/password\" class=\"inline-panel\"><input type=\"password\" name=\"current_password\" placeholder=\"{}\" required/><input type=\"password\" name=\"new_password\" placeholder=\"{}\" required/><button class=\"btn-primary\" type=\"submit\">{}</button></form>\
-        <h3>{}</h3>\
-        <form method=\"post\" action=\"/profile/avatar\" enctype=\"multipart/form-data\" class=\"inline-panel\"><input type=\"file\" name=\"avatar\" accept=\"image/*\" required/><button class=\"btn-primary\" type=\"submit\">{}</button></form>",
-        txt.back_to_browser, txt.profile_title, html_escape(disp), html_escape(&me.username),
-        txt.display_name_label, html_escape(disp), txt.save_btn,
-        txt.change_pw_title, txt.current_pw_placeholder, txt.new_pw_placeholder, txt.save_btn,
-        txt.avatar_title, txt.upload_avatar_btn,
+    let (role_label, role_class) = if me.role == "admin" {
+        (txt.role_admin, "badge badge-accent")
+    } else {
+        (txt.role_user, "badge")
+    };
+    let remove_btn = if me.has_avatar {
+        format!(
+            "<form method=\"post\" action=\"/profile/avatar/delete\" id=\"avatar-remove-form\">\
+               <button type=\"submit\" class=\"btn-outline\" style=\"color:var(--neg)\">{}</button>\
+             </form>",
+            txt.remove_avatar_btn
+        )
+    } else {
+        String::new()
+    };
+
+    let hero = format!(
+        "<section class=\"profile-hero\">\
+           <form id=\"avatar-form\" method=\"post\" action=\"/profile/avatar\" enctype=\"multipart/form-data\" style=\"margin:0\">\
+             <label class=\"avatar-xl\" title=\"{change}\">{avatar_inner}\
+               <span class=\"avatar-cam\">{CAMERA_ICON_SVG}</span>\
+               <input type=\"file\" id=\"avatar-input\" name=\"avatar\" accept=\"image/png,image/jpeg,image/gif,image/webp\" required hidden onchange=\"previewAvatar(this)\" aria-label=\"{change}\"/>\
+             </label>\
+           </form>\
+           <div class=\"hero-text\">\
+             <div class=\"hero-name\">{name}</div>\
+             <div class=\"hero-meta\"><span class=\"muted\">@{user}</span><span class=\"{role_class}\">{role_label}</span></div>\
+           </div>\
+           <div class=\"hero-actions\">\
+             <div class=\"row\" id=\"avatar-idle\">\
+               <button type=\"button\" class=\"btn-outline\" onclick=\"document.getElementById('avatar-input').click()\">{CAMERA_ICON_SVG}{choose}</button>\
+               {remove_btn}\
+             </div>\
+             <div class=\"row\" id=\"avatar-pending\" hidden>\
+               <button type=\"button\" class=\"btn-outline\" onclick=\"location.reload()\">{cancel}</button>\
+               <button type=\"submit\" form=\"avatar-form\" class=\"btn-primary\">{upload}</button>\
+             </div>\
+             <span class=\"hint\">{avatar_hint}</span>\
+           </div>\
+         </section>",
+        change = txt.change_avatar_label,
+        name = html_escape(disp),
+        user = html_escape(&me.username),
+        choose = txt.choose_avatar_btn,
+        cancel = txt.cancel_btn,
+        upload = txt.upload_avatar_btn,
+        avatar_hint = txt.avatar_desc,
     );
-    shell_page(txt.profile_title, Some(me), spaces, lang, "", &body)
+
+    let personal = settings_card(
+        txt.personal_data_title,
+        txt.personal_data_desc,
+        &format!(
+            "<form method=\"post\" action=\"/profile/name\">\
+               <div class=\"field\"><label for=\"f-username\">{}</label>\
+                 <input type=\"text\" id=\"f-username\" value=\"{}\" readonly/>\
+                 <span class=\"hint\">{}</span></div>\
+               <div class=\"field\"><label for=\"f-display\">{}</label>\
+                 <input type=\"text\" id=\"f-display\" name=\"display_name\" value=\"{}\" maxlength=\"80\" autocomplete=\"name\" required/></div>\
+               <div class=\"form-actions\"><button class=\"btn-primary\" type=\"submit\">{}</button></div>\
+             </form>",
+            txt.username_label,
+            html_escape(&me.username),
+            txt.username_hint,
+            txt.display_name_label,
+            html_escape(disp),
+            txt.save_btn,
+        ),
+    );
+
+    let security = settings_card(
+        txt.security_title,
+        txt.security_desc,
+        &format!(
+            "<form method=\"post\" action=\"/profile/password\" oninput=\"checkPwMatch(this)\">\
+               <input type=\"text\" name=\"username\" value=\"{}\" autocomplete=\"username\" hidden/>\
+               {}{}{}\
+               <div class=\"form-actions\"><button class=\"btn-primary\" type=\"submit\">{}</button></div>\
+             </form>",
+            html_escape(&me.username),
+            password_field("current_password", txt.current_pw_placeholder, "current-password", false, txt.show_pw),
+            password_field("new_password", txt.new_pw_placeholder, "new-password", true, txt.show_pw),
+            password_field("confirm_password", txt.confirm_pw_placeholder, "new-password", true, txt.show_pw),
+            txt.change_pw_btn,
+        ),
+    );
+
+    let script = format!(
+        "<script>\
+         function previewAvatar(inp){{\
+           var f=inp.files&&inp.files[0]; if(!f) return;\
+           var img=document.getElementById('avatar-img'), ini=document.getElementById('avatar-initials');\
+           img.src=URL.createObjectURL(f); img.hidden=false; if(ini) ini.hidden=true;\
+           document.getElementById('avatar-idle').hidden=true;\
+           document.getElementById('avatar-pending').hidden=false;\
+         }}\
+         function togglePw(id,btn){{\
+           var i=document.getElementById(id); var show=i.type==='password';\
+           i.type=show?'text':'password'; btn.setAttribute('aria-pressed',show?'true':'false');\
+         }}\
+         function checkPwMatch(form){{\
+           var n=form.elements['new_password'], c=form.elements['confirm_password'];\
+           c.setCustomValidity(c.value&&c.value!==n.value?{mismatch}:'');\
+         }}\
+         </script>",
+        mismatch = serde_json::to_string(txt.status_pw_mismatch).unwrap_or_else(|_| "''".to_string()),
+    );
+
+    let body = format!(
+        "<div class=\"page-wrap\">\
+           {alert}\
+           <div class=\"page-head\"><h1>{title}</h1><p class=\"muted\">{subtitle}</p></div>\
+           {hero}{personal}{security}\
+         </div>{script}",
+        alert = status_alert(lang, status),
+        title = txt.profile_title,
+        subtitle = txt.profile_subtitle,
+    );
+    shell_page(txt.profile_title, Some(me), spaces, lang, "profile", &body)
 }
 
-pub fn render_settings_html(me: &MeInfo, spaces: &[SpaceInfo]) -> String {
+pub fn render_settings_html(me: &MeInfo, spaces: &[SpaceInfo], public_boiler_url: &str) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
-    let en_sel = if lang == Lang::En { "selected" } else { "" };
-    let de_sel = if lang == Lang::De { "selected" } else { "" };
-    let body = format!(
-        "<p><a class=\"chip-action\" href=\"/\">&larr; {}</a></p>\
-        <h2>{}</h2>\
-        <h3>{}</h3>\
-        <form method=\"post\" action=\"/actions/lang\" class=\"inline-panel\"><select name=\"lang\"><option value=\"en\" {en_sel}>English (en)</option><option value=\"de\" {de_sel}>Deutsch (de)</option></select><button class=\"btn-primary\" type=\"submit\">{}</button></form>\
-        <h3>{}</h3>\
-        <div class=\"inline-panel\"><select id=\"theme-pref-select\" onchange=\"applyThemePref(this.value)\"><option value=\"auto\">{}</option><option value=\"light\">{}</option><option value=\"dark\">{}</option></select></div>\
-        <script>(function(){{var s=document.getElementById('theme-pref-select');if(s)s.value=localStorage.getItem('mokka_theme_pref')||'auto';}})();</script>",
-        txt.back_to_browser, txt.settings_title, txt.col_lang, txt.save_btn,
-        txt.theme_label, txt.theme_auto, txt.theme_light, txt.theme_dark,
+
+    let theme_choice = |value: &str, label: &str, icon: &str, preview: &str| {
+        format!(
+            "<button type=\"button\" class=\"choice\" data-theme-choice=\"{value}\" onclick=\"pickTheme('{value}')\" aria-pressed=\"false\">\
+               {preview}\
+               <span class=\"choice-label\">{icon}{label}<span class=\"choice-check\">{CHECK_ICON_SVG}</span></span>\
+             </button>"
+        )
+    };
+    // Mini-Fenster: Seitenleiste, zwei Textzeilen, Mint-Button
+    const PREV: &str = "<span class=\"tp-side\"></span><span class=\"tp-main\"><span class=\"tp-bar\" style=\"width:70%\"></span><span class=\"tp-bar\" style=\"width:45%\"></span><span class=\"tp-btn\"></span></span>";
+    let light_prev = format!("<span class=\"theme-prev tp-light\">{PREV}</span>");
+    let dark_prev = format!("<span class=\"theme-prev tp-dark\">{PREV}</span>");
+    let auto_prev = format!(
+        "<span class=\"theme-prev tp-auto\"><span class=\"tp-half tp-light\">{PREV}</span><span class=\"tp-half tp-dark\">{PREV}</span></span>"
     );
-    shell_page(txt.settings_title, Some(me), spaces, lang, "", &body)
+    let appearance = settings_card(
+        txt.theme_label,
+        txt.appearance_desc,
+        &format!(
+            "<div class=\"choice-grid three\" role=\"group\" aria-label=\"{}\">{}{}{}</div>",
+            txt.theme_label,
+            theme_choice("light", txt.theme_light, SUN_ICON_SVG, &light_prev),
+            theme_choice("dark", txt.theme_dark, MOON_ICON_SVG, &dark_prev),
+            theme_choice("auto", txt.theme_auto, MONITOR_ICON_SVG, &auto_prev),
+        ),
+    );
+
+    let lang_choice = |code: &str, label: &str, active: bool| {
+        let cls = if active { "choice inline active" } else { "choice inline" };
+        let pressed = if active { "true" } else { "false" };
+        format!(
+            "<button type=\"submit\" name=\"lang\" value=\"{code}\" class=\"{cls}\" aria-pressed=\"{pressed}\">\
+               <span class=\"choice-label\"><span class=\"lang-code\">{}</span>{label}</span>\
+               <span class=\"choice-check\">{CHECK_ICON_SVG}</span>\
+             </button>",
+            code.to_ascii_uppercase()
+        )
+    };
+    let language = settings_card(
+        txt.col_lang,
+        txt.language_desc,
+        &format!(
+            "<form method=\"post\" action=\"/actions/lang\"><div class=\"choice-grid two\">{}{}</div></form>",
+            lang_choice("en", "English", lang == Lang::En),
+            lang_choice("de", "Deutsch", lang == Lang::De),
+        ),
+    );
+
+    let view_choice = |value: &str, label: &str, icon: &str| {
+        format!(
+            "<button type=\"button\" class=\"choice inline\" data-view-choice=\"{value}\" onclick=\"pickView('{value}')\" aria-pressed=\"false\">\
+               <span class=\"choice-label\">{icon}{label}</span>\
+               <span class=\"choice-check\">{CHECK_ICON_SVG}</span>\
+             </button>"
+        )
+    };
+    let file_list = settings_card(
+        txt.default_view_title,
+        txt.default_view_desc,
+        &format!(
+            "<div class=\"choice-grid two\">{}{}</div>",
+            view_choice("list", txt.view_list, LIST_ICON_SVG),
+            view_choice("grid", txt.view_grid, GRID_ICON_SVG),
+        ),
+    );
+
+    let server = public_boiler_url.trim_end_matches('/');
+    let webdav = format!(
+        "{server}/remote.php/dav/files/{}/",
+        urlencoding::encode(&me.username)
+    );
+    let copy_field = |id: &str, label: &str, value: &str| {
+        let v = html_escape(value);
+        format!(
+            "<div class=\"field\"><label for=\"{id}\">{label}</label>\
+               <div class=\"copy-field\">\
+                 <input type=\"text\" id=\"{id}\" value=\"{v}\" readonly onclick=\"this.select()\"/>\
+                 <button type=\"button\" class=\"btn-outline\" onclick=\"copyValue('{id}',this)\" data-done=\"{done}\">{COPY_ICON_SVG}<span>{copy}</span></button>\
+               </div>\
+             </div>",
+            done = txt.copied_label,
+            copy = txt.copy_btn,
+        )
+    };
+    let connect = settings_card(
+        txt.connect_title,
+        txt.connect_desc,
+        &format!(
+            "{}{}",
+            copy_field("c-server", txt.server_url_label, server),
+            copy_field("c-webdav", txt.webdav_url_label, &webdav),
+        ),
+    );
+
+    let about = settings_card(
+        txt.about_title,
+        "Mokka Barista",
+        &format!(
+            "<dl class=\"kv\"><dt>{}</dt><dd>Web UI (crema) v{}</dd><dt>{}</dt><dd>@{}</dd></dl>",
+            txt.version_label,
+            env!("CARGO_PKG_VERSION"),
+            txt.username_label,
+            html_escape(&me.username),
+        ),
+    );
+
+    let script = r#"<script>
+function markChoices(attr, value){
+  document.querySelectorAll('['+attr+']').forEach(function(b){
+    var on = b.getAttribute(attr) === value;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+function pickTheme(v){ applyThemePref(v); markChoices('data-theme-choice', v); }
+function pickView(v){ localStorage.setItem('mokka_view_mode', v); markChoices('data-view-choice', v); }
+function copyValue(id, btn){
+  var inp = document.getElementById(id);
+  var done = function(){
+    var span = btn.querySelector('span'); var old = span.textContent;
+    span.textContent = btn.getAttribute('data-done');
+    setTimeout(function(){ span.textContent = old; }, 1500);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(inp.value).then(done);
+  } else {
+    inp.select(); document.execCommand('copy'); done();
+  }
+}
+markChoices('data-theme-choice', localStorage.getItem('mokka_theme_pref') || 'auto');
+markChoices('data-view-choice', localStorage.getItem('mokka_view_mode') || 'list');
+</script>"#;
+
+    let body = format!(
+        "<div class=\"page-wrap\">\
+           <div class=\"page-head\"><h1>{}</h1><p class=\"muted\">{}</p></div>\
+           {appearance}{language}{file_list}{connect}{about}\
+         </div>{script}",
+        txt.settings_title, txt.settings_subtitle,
+    );
+    shell_page(txt.settings_title, Some(me), spaces, lang, "settings", &body)
 }
 
 pub fn render_text_editor_html(

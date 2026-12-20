@@ -54,6 +54,21 @@ pub struct ProfileNameForm {
 pub struct ProfilePasswordForm {
     pub current_password: String,
     pub new_password: String,
+    #[serde(default)]
+    pub confirm_password: Option<String>,
+}
+
+/// Mindestlänge für neue Passwörter, die über die Web-UI gesetzt werden.
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// Rückmeldung nach einer Aktion, als `?status=<key>` an die Zielseite übergeben.
+#[derive(Debug, Default, Deserialize)]
+pub struct StatusQuery {
+    pub status: Option<String>,
+}
+
+fn redirect_with_status(path: &str, status: &str) -> Response {
+    Redirect::to(&format!("{path}?status={status}")).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,6 +292,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/profile/name", post(profile_update_name))
         .route("/profile/password", post(profile_change_password))
         .route("/profile/avatar", post(profile_upload_avatar))
+        .route("/profile/avatar/delete", post(profile_remove_avatar))
         .route("/settings", get(settings_page))
         .route("/api/avatar/{user_id}", get(api_avatar))
         .route("/admin", get(admin_page))
@@ -456,12 +472,16 @@ async fn action_set_lang(
     Redirect::to(&back).into_response()
 }
 
-async fn profile_page(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+async fn profile_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<StatusQuery>,
+) -> Response {
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
     let spaces = fetch_spaces(&state, &auth_hdr).await;
-    Html(ui::render_profile_html(&me, &spaces)).into_response()
+    Html(ui::render_profile_html(&me, &spaces, q.status.as_deref())).into_response()
 }
 
 async fn profile_update_name(
@@ -472,15 +492,22 @@ async fn profile_update_name(
     let Some((auth_hdr, _)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
+    let name = form.display_name.trim();
+    if name.is_empty() {
+        return redirect_with_status("/profile", "name_err");
+    }
     let url = format!("{}/api/me/profile", state.config.boiler_url.trim_end_matches('/'));
-    let _ = state
+    let resp = state
         .client
         .patch(&url)
         .header(header::AUTHORIZATION, &auth_hdr)
-        .json(&serde_json::json!({ "display_name": form.display_name }))
+        .json(&serde_json::json!({ "display_name": name }))
         .send()
         .await;
-    Redirect::to("/profile").into_response()
+    match resp {
+        Ok(r) if r.status().is_success() => redirect_with_status("/profile", "name_ok"),
+        _ => redirect_with_status("/profile", "name_err"),
+    }
 }
 
 async fn profile_change_password(
@@ -491,6 +518,16 @@ async fn profile_change_password(
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
+    if form.new_password.chars().count() < MIN_PASSWORD_LEN {
+        return redirect_with_status("/profile", "pw_short");
+    }
+    if form
+        .confirm_password
+        .as_deref()
+        .is_some_and(|c| c != form.new_password)
+    {
+        return redirect_with_status("/profile", "pw_mismatch");
+    }
     let url = format!("{}/api/me/password", state.config.boiler_url.trim_end_matches('/'));
     let resp = state
         .client
@@ -502,17 +539,25 @@ async fn profile_change_password(
         }))
         .send()
         .await;
-    let mut res = Redirect::to("/profile").into_response();
-    if let Ok(r) = resp {
-        if r.status().is_success() {
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            let mut res = redirect_with_status("/profile", "pw_ok");
             let new_creds = STANDARD.encode(format!("{}:{}", me.username, form.new_password));
             let cookie = format!("{AUTH_COOKIE}={new_creds}; Path=/; HttpOnly; SameSite=Lax");
             if let Ok(hv) = HeaderValue::from_str(&cookie) {
                 res.headers_mut().insert(header::SET_COOKIE, hv);
             }
+            res
         }
+        // boiler meldet ein falsches aktuelles Passwort als 412 Precondition Failed
+        Ok(r) if r.status() == StatusCode::PRECONDITION_FAILED
+            || r.status() == StatusCode::FORBIDDEN
+            || r.status() == StatusCode::UNAUTHORIZED =>
+        {
+            redirect_with_status("/profile", "pw_wrong")
+        }
+        _ => redirect_with_status("/profile", "pw_err"),
     }
-    res
 }
 
 async fn profile_upload_avatar(
@@ -523,25 +568,48 @@ async fn profile_upload_avatar(
     let Some((auth_hdr, _)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
+    let mut status = "avatar_err";
     while let Ok(Some(field)) = multipart.next_field().await {
-        if field.name() == Some("avatar") {
-            let ctype = field.content_type().unwrap_or("image/png").to_string();
-            if let Ok(bytes) = field.bytes().await {
-                if !bytes.is_empty() {
-                    let url = format!("{}/api/me/avatar", state.config.boiler_url.trim_end_matches('/'));
-                    let _ = state
-                        .client
-                        .post(&url)
-                        .header(header::AUTHORIZATION, &auth_hdr)
-                        .header(header::CONTENT_TYPE, ctype)
-                        .body(bytes.to_vec())
-                        .send()
-                        .await;
-                }
-            }
+        if field.name() != Some("avatar") {
+            continue;
         }
+        let ctype = field.content_type().unwrap_or("image/png").to_string();
+        let Ok(bytes) = field.bytes().await else { break };
+        if bytes.is_empty() || !ctype.starts_with("image/") {
+            break;
+        }
+        let url = format!("{}/api/me/avatar", state.config.boiler_url.trim_end_matches('/'));
+        let resp = state
+            .client
+            .post(&url)
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .header(header::CONTENT_TYPE, ctype)
+            .body(bytes.to_vec())
+            .send()
+            .await;
+        if matches!(resp, Ok(ref r) if r.status().is_success()) {
+            status = "avatar_ok";
+        }
+        break;
     }
-    Redirect::to("/profile").into_response()
+    redirect_with_status("/profile", status)
+}
+
+async fn profile_remove_avatar(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+    let Some((auth_hdr, _)) = require_session(&state, &headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let url = format!("{}/api/me/avatar", state.config.boiler_url.trim_end_matches('/'));
+    let resp = state
+        .client
+        .delete(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await;
+    match resp {
+        Ok(r) if r.status().is_success() => redirect_with_status("/profile", "avatar_removed"),
+        _ => redirect_with_status("/profile", "avatar_err"),
+    }
 }
 
 async fn api_avatar(
@@ -589,7 +657,7 @@ async fn settings_page(State(state): State<AppState>, headers_map: HeaderMap) ->
         return Redirect::to("/login").into_response();
     };
     let spaces = fetch_spaces(&state, &auth_hdr).await;
-    Html(ui::render_settings_html(&me, &spaces)).into_response()
+    Html(ui::render_settings_html(&me, &spaces, &state.config.public_boiler_url)).into_response()
 }
 
 async fn action_create_space(

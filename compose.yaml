@@ -11,6 +11,11 @@ services:
       CUPPING_URL: http://cupping:8082
       COLLABORA_URL: http://collabora:9980
       WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
+      # Service-Token für crema/ristretto/cupping; muss zu deren BOILER_AUTH_TOKEN passen
+      AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
+      # Initialer Admin (wird nur beim ersten Start angelegt)
+      AUTH_USER: ${AUTH_USER:-admin}
+      AUTH_PASS: ${AUTH_PASS:-admin}
     volumes:
       - boiler_data:/var/lib/mokkabarista/boiler
     ports:
@@ -38,6 +43,7 @@ services:
       RISTRETTO_URL: http://ristretto:8081
       CUPPING_URL: http://cupping:8082
       BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
+      PUBLIC_BOILER_URL: ${PUBLIC_BOILER_URL:-http://localhost:8080}
     ports:
       - "3001:3001"
     healthcheck:

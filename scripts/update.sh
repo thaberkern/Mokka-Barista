@@ -15,7 +15,11 @@ echo "[2/4] Lade aktuelle Images (imagor, collabora)..."
 docker compose pull imagor collabora || true
 
 echo "[3/4] Baue und starte Services neu..."
-docker compose up -d --build --remove-orphans
+# Nacheinander bauen: parallele Rust-Release-Builds brauchen mehr als 4 GB RAM
+for service in boiler crema ristretto cupping; do
+  docker compose build "${service}"
+done
+docker compose up -d --remove-orphans
 
 echo "[4/4] Bereinige ungenutzte Images..."
 docker image prune -f >/dev/null 2>&1 || true

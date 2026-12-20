@@ -139,6 +139,16 @@ pub async fn upload_my_avatar(
     }
 }
 
+pub async fn delete_my_avatar(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    match state.storage.remove_user_avatar(&auth.user_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
 pub async fn get_avatar(
     State(state): State<AppState>,
     Path(user_id): Path<String>,

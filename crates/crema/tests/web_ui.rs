@@ -2,7 +2,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode, header},
-    routing::{any, get, post},
+    routing::{any, get, patch, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
@@ -23,6 +23,25 @@ async fn start_mock_backends() -> (String, String, String) {
                     "lang": "de"
                 }))
             }),
+        )
+        .route(
+            "/api/me/profile",
+            patch(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/me/password",
+            // boiler antwortet bei falschem aktuellem Passwort mit 412
+            post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                if body["current_password"] == "admin" {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::PRECONDITION_FAILED
+                }
+            }),
+        )
+        .route(
+            "/api/me/avatar",
+            post(|| async { StatusCode::NO_CONTENT }).delete(|| async { StatusCode::NO_CONTENT }),
         )
         .route(
             "/api/access/filter",
@@ -182,6 +201,7 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
             ristretto_url,
             cupping_url,
             boiler_auth_token: "dev-token".to_string(),
+            public_boiler_url: "http://files.example.test:8080".to_string(),
         },
         client: Client::new(),
     });
@@ -513,4 +533,99 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+async fn post_form(app: &Router, cookie: &str, uri: &str, form: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::post(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+fn location(res: &axum::response::Response) -> String {
+    res.headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
+}
+
+async fn get_html(app: &Router, cookie: &str, uri: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn profile_actions_report_status_and_settings_show_client_urls() {
+    let (boiler_url, ristretto_url, cupping_url) = start_mock_backends().await;
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url,
+            ristretto_url,
+            cupping_url,
+            boiler_auth_token: "dev-token".to_string(),
+            public_boiler_url: "http://files.example.test:8080/".to_string(),
+        },
+        client: Client::new(),
+    });
+    let cookie = format!("mokka_auth={}", STANDARD.encode("admin:admin"));
+
+    // Passwort: zu kurz, Wiederholung abweichend, aktuelles falsch, erfolgreich
+    let res = post_form(&app, &cookie, "/profile/password",
+        "current_password=admin&new_password=short&confirm_password=short").await;
+    assert_eq!(location(&res), "/profile?status=pw_short");
+    let res = post_form(&app, &cookie, "/profile/password",
+        "current_password=admin&new_password=longenough1&confirm_password=different1").await;
+    assert_eq!(location(&res), "/profile?status=pw_mismatch");
+    let res = post_form(&app, &cookie, "/profile/password",
+        "current_password=wrong&new_password=longenough1&confirm_password=longenough1").await;
+    assert_eq!(location(&res), "/profile?status=pw_wrong");
+    assert!(res.headers().get(header::SET_COOKIE).is_none());
+    let res = post_form(&app, &cookie, "/profile/password",
+        "current_password=admin&new_password=longenough1&confirm_password=longenough1").await;
+    assert_eq!(location(&res), "/profile?status=pw_ok");
+    let set_cookie = res.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(set_cookie.contains(&STANDARD.encode("admin:longenough1")));
+
+    // Anzeigename: leer ist ein Fehler, sonst gespeichert
+    let res = post_form(&app, &cookie, "/profile/name", "display_name=+++").await;
+    assert_eq!(location(&res), "/profile?status=name_err");
+    let res = post_form(&app, &cookie, "/profile/name", "display_name=Barista").await;
+    assert_eq!(location(&res), "/profile?status=name_ok");
+
+    // Avatar entfernen
+    let res = post_form(&app, &cookie, "/profile/avatar/delete", "").await;
+    assert_eq!(location(&res), "/profile?status=avatar_removed");
+
+    // Meldung erscheint auf der Profilseite (Benutzer im Mock ist deutsch)
+    let html = get_html(&app, &cookie, "/profile?status=pw_wrong").await;
+    assert!(html.contains("alert-err"));
+    assert!(html.contains("Das aktuelle Passwort ist falsch."));
+    assert!(html.contains("name=\"confirm_password\""));
+    let html = get_html(&app, &cookie, "/profile?status=unknown").await;
+    assert!(!html.contains("class=\"alert "));
+
+    // Einstellungen: Adressen für Clients, Sprache ohne Speichern-Button
+    let html = get_html(&app, &cookie, "/settings").await;
+    assert!(html.contains("value=\"http://files.example.test:8080\""));
+    assert!(html.contains("http://files.example.test:8080/remote.php/dav/files/admin/"));
+    assert!(html.contains("name=\"lang\" value=\"de\" class=\"choice inline active\""));
+    assert!(html.contains("data-theme-choice=\"auto\""));
 }

@@ -21,6 +21,6 @@ test "${BODY}" = "smoke-ok"
 curl -fsS -X DELETE -H "Authorization: Bearer ${AUTH_TOKEN}" "${BOILER_URL}/dav/smoke" >/dev/null
 
 echo "[4/4] Checking crema SSR root..."
-curl -fsS "${CREMA_URL}/" | grep -q "Mokka Barista"
+curl -fsSL "${CREMA_URL}/" | grep "Mokka Barista" >/dev/null
 
 echo "All smoke checks passed."

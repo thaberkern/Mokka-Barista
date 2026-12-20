@@ -37,7 +37,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/lang", patch(shares::update_my_lang))
         .route("/api/me/profile", patch(shares::update_my_profile))
         .route("/api/me/password", post(shares::change_my_password))
-        .route("/api/me/avatar", post(shares::upload_my_avatar))
+        .route(
+            "/api/me/avatar",
+            post(shares::upload_my_avatar).delete(shares::delete_my_avatar),
+        )
         .route("/api/me/avatar/{user_id}", get(shares::get_avatar))
         .route(
             "/api/spaces",

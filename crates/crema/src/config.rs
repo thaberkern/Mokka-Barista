@@ -5,6 +5,8 @@ pub struct Config {
     pub ristretto_url: String,
     pub cupping_url: String,
     pub boiler_auth_token: String,
+    /// Adresse von boiler aus Sicht der Benutzer (für WebDAV-/Sync-Clients), z. B. http://localhost:8080
+    pub public_boiler_url: String,
 }
 
 impl Config {
@@ -19,6 +21,10 @@ impl Config {
                 .unwrap_or_else(|_| "http://cupping:8082".to_string()),
             boiler_auth_token: std::env::var("BOILER_AUTH_TOKEN")
                 .unwrap_or_else(|_| "dev-token".to_string()),
+            public_boiler_url: std::env::var("PUBLIC_BOILER_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "http://localhost:8080".to_string()),
         }
     }
 }

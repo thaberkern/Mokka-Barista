@@ -1120,6 +1120,21 @@ impl Storage {
         Ok(())
     }
 
+    /// Entfernt das Profilbild; ohne gesetztes Bild ist das kein Fehler.
+    pub fn remove_user_avatar(&self, id: &str) -> Result<(), StorageError> {
+        validate_segment(id)?;
+        let path = self.avatars_dir.join(id);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE users SET avatar_mime = '' WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     pub fn get_user_avatar(&self, id: &str) -> Result<Option<(Vec<u8>, String)>, StorageError> {
         validate_segment(id)?;
         let conn = self.conn.lock().unwrap();

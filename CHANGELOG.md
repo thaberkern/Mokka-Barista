@@ -11,6 +11,36 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [Infra] - 2026-12-20
+### Added
+- **README** für GitHub neu geschrieben: Screenshots (`docs/screenshots/`), Installationsanleitung (Skript und manuell), Konfigurationstabelle, Ports, Clients verbinden, Betrieb, Architekturdiagramm.
+- **Lizenz**: Apache License 2.0 (`LICENSE`).
+### Fixed
+- `compose.yaml` gibt `AUTH_TOKEN`, `AUTH_USER` und `AUTH_PASS` jetzt auch an `boiler` weiter. Bisher lief `boiler` trotz von `install.sh` erzeugtem Token mit `dev-token`, während `crema`, `ristretto` und `cupping` das neue Token nutzten.
+- `install.sh` und `update.sh` bauen die Rust-Services nacheinander (parallele Builds brauchen mehr als 4 GB RAM).
+- `smoke_compose.sh`: Prüfung der Web-UI folgt der Weiterleitung zur Anmeldung und bricht nicht mehr zufällig mit `curl`-Fehler 23 ab (`grep -q` mit `pipefail`).
+
+## [mokkabarista-crema] - 0.15.0 (2026-12-20)
+### Changed
+- **Profilseite neu gestaltet**: Kopfkarte mit großem Avatar (Klick oder Kamera-Knopf zum Ändern, Vorschau vor dem Hochladen), Anzeigename, `@benutzername` und Rollen-Badge; darunter Bereiche „Persönliche Daten“ und „Sicherheit“ im zweispaltigen Layout (Titel und Erklärung links, Felder mit Labels rechts).
+- **Passwort ändern** mit drei Feldern (aktuell, neu, wiederholen), Anzeigen-Knopf je Feld und Mindestlänge von 8 Zeichen (Prüfung im Browser und in `crema`).
+- **Einstellungsseite neu gestaltet**: Erscheinungsbild als Kacheln mit Mini-Vorschau (Hell, Dunkel, System), Sprache als Kacheln, die direkt speichern; kein Speichern-Button mehr.
+- Zurück-Button „Dateibrowser“ auf Profil und Einstellungen entfernt; aktive Seite im Avatar-Menü markiert.
+### Added
+- **Rückmeldungen** nach Profil-Aktionen (`?status=…`): grüne bzw. rote Meldung oben, u. a. „Das aktuelle Passwort ist falsch.“, „Die neuen Passwörter stimmen nicht überein.“, „Profilbild entfernt.“
+- **Profilbild entfernen** (`POST /profile/avatar/delete`).
+- Einstellung **Dateiliste** (Liste oder Raster als Standardansicht, im Browser gespeichert).
+- Bereich **Clients verbinden** mit Server- und WebDAV-Adresse zum Kopieren; neue Umgebungsvariable `PUBLIC_BOILER_URL` (Standard `http://localhost:8080`, in `compose.yaml` gesetzt).
+- Bereich **Über** mit Version.
+- Eintrag **Einstellungen** unten in der Seitenleiste über „Abmelden“; Icons im Avatar-Menü.
+### Fixed
+- Feld „Anzeigename“ war ohne `type="text"` und damit ungestylt (weißes Feld im Dunkelmodus).
+- Elemente mit `hidden`-Attribut werden auch bei eigenem `display`-Stil ausgeblendet.
+
+## [mokkabarista-boiler] - 0.6.0 (2026-12-20)
+### Added
+- `DELETE /api/me/avatar` entfernt das eigene Profilbild (Datei und `avatar_mime`); ohne gesetztes Bild ebenfalls `204`.
+
 ## [mokkabarista-crema] - 0.14.1 (2026-12-20)
 ### Changed
 - Web-UI läuft jetzt auf **Port `3001`** statt `3000`: Standardwert von `BIND_ADDR`, Port-Mapping und Healthcheck in `compose.yaml`, `scripts/install.sh`, `scripts/smoke_compose.sh` und README angepasst.

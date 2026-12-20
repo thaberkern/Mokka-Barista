@@ -1037,3 +1037,78 @@ async fn multi_user_groups_shares_and_admin_rbac_work() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn own_avatar_can_be_uploaded_and_removed() {
+    let dir = std::env::temp_dir().join(format!("mokka_boiler_avatar_{}", uuid::Uuid::new_v4()));
+    let config = Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        data_dir: dir.clone(),
+        auth_user: "admin".to_string(),
+        auth_pass: "secret".to_string(),
+        auth_token: "tok123".to_string(),
+        tus_max_size: 1024 * 1024,
+        ristretto_url: None,
+        cupping_url: None,
+        collabora_url: None,
+        wopi_secret: "test-wopi-secret".to_string(),
+    };
+    let storage = Storage::open(&config.data_dir).unwrap();
+    storage.ensure_seed_admin("admin", "secret").unwrap();
+    let app = build_router(AppState {
+        config,
+        storage,
+        events: EventDispatcher::new(None, None),
+    });
+    let auth = basic_auth();
+    let get_avatar = || {
+        Request::get("/api/me/avatar/admin")
+            .header(header::AUTHORIZATION, auth.clone())
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/me/avatar")
+                .header(header::AUTHORIZATION, auth.clone())
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(vec![0x89, b'P', b'N', b'G']))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = app.clone().oneshot(get_avatar()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::delete("/api/me/avatar")
+                .header(header::AUTHORIZATION, auth.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = app.clone().oneshot(get_avatar()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Erneutes Entfernen ohne Bild ist kein Fehler
+    let res = app
+        .clone()
+        .oneshot(
+            Request::delete("/api/me/avatar")
+                .header(header::AUTHORIZATION, auth.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

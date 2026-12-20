@@ -40,7 +40,10 @@ docker compose config --quiet
 
 echo "[3/4] Lade Basis-Images und baue Mokka-Barista-Services..."
 docker compose pull imagor collabora || true
-docker compose build
+# Nacheinander bauen: parallele Rust-Release-Builds brauchen mehr als 4 GB RAM
+for service in boiler crema ristretto cupping; do
+  docker compose build "${service}"
+done
 
 echo "[4/4] Starte Stack im Hintergrund..."
 docker compose up -d
