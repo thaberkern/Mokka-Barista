@@ -11,6 +11,6 @@ members = [
 
 [workspace.package]
 # One version for all components (ADR-006); tags are `v<version>`.
-version = "0.30.0"
+version = "0.31.0"
 edition = "2024"
 license = "Apache-2.0"

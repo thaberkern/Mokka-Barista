@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-boiler"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-core"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-crema"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-cupping"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-drip"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "clap",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-ristretto"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

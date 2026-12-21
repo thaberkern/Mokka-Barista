@@ -13,6 +13,16 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.31.0] - 2026-12-21
+### Added
+- **vision / cupping / core / boiler / crema**: Optionale lokale Bildinhaltssuche auf CPU (`specs/008-visual-image-search.md`): neuer optionaler Service `services/vision/` (SigLIP2 ONNX Runtime mit Presets `small` und `base`, Docker-Compose-Profil `ai`), `f16`-Vektorspeicher & Hybrid-Suche (`scope=visual` & `scope=all`) sowie `GET /similar/{node_id}` in `cupping`, Filter-Chip „Bildinhalt“ und Lightbox-Button „Ähnliche Fotos“ in `crema`, Health-Integration (`GET /status`, `VisualSearchHealth`, `POST /api/admin/health/rebuild-visual`) in CLI und `/admin?tab=health`.
+- **Ops (`scripts/`)**: Interaktives Health- & Wartungsmenü `scripts/health.sh` sowie interaktives KI-Konfigurationsskript `scripts/ai.sh` (Hardware-Erkennung, Modellwahl `small`/`base`, Aktivieren/Deaktivieren, auch eingebunden in `scripts/install.sh`).
+### Security & Stability
+- **boiler / crema**: Serverseitige Session-Tokens (`mb_ses_...`, SHA-256 in SQLite, Widerruf bei Logout & Passwortänderung, automatisches `Secure`-Cookie bei HTTPS), Login-Rate-Limiting (10 Fehlversuche / 5 Min., `429` + `Retry-After`), Entfernung des Env-Admin-Passwort-Fallbacks, Constant-Time-Token-Prüfung, Argon2id in `spawn_blocking`, globale Security-Header in `crema` sowie DB-gestützte `default_auth_pass`-Prüfung.
+- **boiler / cupping / ristretto / Infra**: Streaming für WebDAV `GET`/`HEAD`/`Range` statt RAM-Pufferung, `PRAGMA busy_timeout = 5000;` für alle SQLite-Datenbanken, `restart: unless-stopped` in `compose.yaml` und Non-Root-Ausführung (`mokka` via `gosu`) im `Dockerfile`.
+### Fixed
+- **crema**: Multi-File-Drag&Drop unter macOS/Safari lädt jetzt zuverlässig alle gedroppten Dateien hoch (`crates/crema/src/ui/browser.js`).
+
 ## [0.30.0] - 2026-12-21
 ### Added
 - **System Health (`core`, `boiler`, `ristretto`, `cupping`, `crema`)**: System-Status- und Health-Übersicht (`specs/009-system-health.md`) inkl. Service-Checks, Cache-/Index-Statistiken, CLI-Helfern und Admin-Statusansicht.
