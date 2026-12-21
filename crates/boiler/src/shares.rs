@@ -20,6 +20,7 @@ pub struct MeResponse {
     pub role: String,
     pub lang: String,
     pub has_avatar: bool,
+    pub apps: Vec<mokkabarista_core::model::AppInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +76,10 @@ pub async fn get_me(
         .storage
         .get_user_profile_meta(&auth.user_id)
         .unwrap_or_else(|| (auth.username.clone(), false));
+    let apps = state
+        .storage
+        .effective_apps_for_user(&auth.user_id, auth.role)
+        .unwrap_or_default();
     Json(MeResponse {
         user_id: auth.user_id,
         username: auth.username,
@@ -82,7 +87,21 @@ pub async fn get_me(
         role: auth.role.as_str().to_string(),
         lang: auth.lang,
         has_avatar,
+        apps,
     })
+}
+
+pub async fn list_my_apps(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    match state
+        .storage
+        .effective_apps_for_user(&auth.user_id, auth.role)
+    {
+        Ok(apps) => Json(apps).into_response(),
+        Err(e) => map_storage_error(e),
+    }
 }
 
 pub async fn update_my_profile(

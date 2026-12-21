@@ -17,6 +17,18 @@ pub struct AuthContext {
     pub lang: String,
 }
 
+pub fn require_app(
+    state: &AppState,
+    auth: &AuthContext,
+    app_id: &str,
+) -> Result<(), Response> {
+    match state.storage.user_has_app(&auth.user_id, auth.role, app_id) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err((StatusCode::FORBIDDEN, "App access denied").into_response()),
+        Err(_) => Err((StatusCode::INTERNAL_SERVER_ERROR, "App check failed").into_response()),
+    }
+}
+
 pub async fn require_auth(
     State(state): State<AppState>,
     mut req: Request,

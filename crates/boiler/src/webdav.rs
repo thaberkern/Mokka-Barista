@@ -19,6 +19,11 @@ pub async fn handle_dav(State(state): State<AppState>, req: Request<axum::body::
     let uri_path = req.uri().path().to_string();
     let req_headers = req.headers().clone();
     let auth_ctx = req.extensions().get::<AuthContext>().cloned();
+    if let Some(ref auth) = auth_ctx {
+        if let Err(resp) = crate::auth::require_app(&state, auth, "drive") {
+            return resp;
+        }
+    }
 
     let (mount_prefix, raw_rel_path) = split_dav_mount(&uri_path);
     let rel_path = match dav_path::decode_path(&raw_rel_path) {

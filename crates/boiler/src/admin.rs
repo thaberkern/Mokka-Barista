@@ -56,6 +56,29 @@ pub struct GroupMemberRequest {
     pub user_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ExternalAppRequest {
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_app_icon")]
+    pub icon: String,
+    #[serde(default = "default_sort_order")]
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GroupAppToggleRequest {
+    pub enabled: bool,
+}
+
+fn default_app_icon() -> String {
+    "globe".to_string()
+}
+
+fn default_sort_order() -> i32 {
+    100
+}
+
 fn default_role() -> String {
     "user".to_string()
 }
@@ -229,6 +252,86 @@ pub async fn remove_group_member(
         return r;
     }
     match state.storage.remove_group_member(&group_id, &user_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn list_apps(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state.storage.list_all_apps() {
+        Ok(apps) => Json(apps).into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn create_app(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<ExternalAppRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state
+        .storage
+        .create_external_app(&req.name, &req.url, &req.icon, req.sort_order)
+    {
+        Ok(app) => (StatusCode::CREATED, Json(app)).into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn update_app(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(app_id): Path<String>,
+    Json(req): Json<ExternalAppRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state
+        .storage
+        .update_external_app(&app_id, &req.name, &req.url, &req.icon, req.sort_order)
+    {
+        Ok(app) => Json(app).into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn delete_app(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(app_id): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state.storage.delete_external_app(&app_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => map_storage_error(e),
+    }
+}
+
+pub async fn set_group_app(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((group_id, app_id)): Path<(String, String)>,
+    Json(req): Json<GroupAppToggleRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match state
+        .storage
+        .set_group_app_enabled(&group_id, &app_id, req.enabled)
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => map_storage_error(e),
     }

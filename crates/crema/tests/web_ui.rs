@@ -20,7 +20,12 @@ async fn start_mock_backends() -> (String, String, String) {
                     "user_id": "admin",
                     "username": "admin",
                     "role": "admin",
-                    "lang": "de"
+                    "lang": "de",
+                    "apps": [
+                        {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true},
+                        {"id": "ext-1", "kind": "external", "name": "Wiki", "url": "https://wiki.example.org", "icon": "notes", "sort_order": 10, "always_enabled": false},
+                        {"id": "ext-bad", "kind": "external", "name": "Evil", "url": "javascript:alert(1)", "icon": "globe", "sort_order": 20, "always_enabled": false}
+                    ]
                 }))
             }),
         )
@@ -63,7 +68,11 @@ async fn start_mock_backends() -> (String, String, String) {
                          "role": "user", "active": false, "lang": "en", "created_at": 2,
                          "last_seen_at": 5, "storage_bytes": 3145728, "has_avatar": true}
                     ],
-                    "groups": [{"id": "g-1", "name": "Roasters", "members": ["u-bob"], "created_at": 3}],
+                    "groups": [{"id": "g-1", "name": "Roasters", "members": ["u-bob"], "disabled_apps": [], "created_at": 3}],
+                    "apps": [
+                        {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true},
+                        {"id": "ext-1", "kind": "external", "name": "Wiki", "url": "https://wiki.example.org", "icon": "notes", "sort_order": 10, "always_enabled": false}
+                    ],
                     "spaces": [{"id": "s-1", "name": "Lab", "root_id": "n-lab", "root_path": "/spaces/s-1",
                                 "color": "red;background:url(x)", "owner_id": "admin", "created_at": 4,
                                 "owner_name": "Ada Admin", "storage_bytes": 10,
@@ -373,6 +382,107 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
     .unwrap();
     assert!(html.contains("Verwaltung"));
     assert!(html.contains("Neuer Benutzer"));
+    // App switcher & PWA head tags
+    assert!(html.contains("id=\"app-switcher-btn\""));
+    assert!(html.contains("id=\"app-switcher-menu\""));
+    assert!(html.contains("Dateien"));
+    assert!(html.contains("href=\"https://wiki.example.org\" target=\"_blank\" rel=\"noopener noreferrer\""));
+    assert!(!html.contains("javascript:alert(1)"));
+    assert!(html.contains("href=\"/apps/drive/manifest.webmanifest\""));
+    assert!(html.contains("href=\"/apps/drive/apple-touch-icon.png\""));
+    assert!(html.contains("name=\"apple-mobile-web-app-title\" content=\"Dateien\""));
+
+    // Admin Apps & Groups tabs
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/admin?tab=apps")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let apps_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(apps_html.contains("Eingebaute Apps"));
+    assert!(apps_html.contains("Externe App-Links"));
+    assert!(apps_html.contains("https://wiki.example.org"));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/admin?tab=groups")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let grp_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(grp_html.contains("/admin/groups/g-1/apps/ext-1"));
+    assert!(grp_html.contains("Immer aktiv"));
+
+    // PWA endpoints
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/drive/manifest.webmanifest").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ct = res.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().to_string();
+    assert!(ct.contains("application/manifest+json"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(manifest["id"], "/apps/drive");
+    assert_eq!(manifest["start_url"], "/");
+    assert_eq!(manifest["scope"], "/");
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/drive/apple-touch-icon.png").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/unknown/manifest.webmanifest").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Login ?next= redirect (safe internal path vs rejected external)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("username=admin&password=admin&next=%2Fadmin"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/admin");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("username=admin&password=admin&next=%2F%2Fevil.example"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers().get(header::LOCATION).unwrap(), "/");
 
     // Collabora edit page renders iframe + form POST with access_token
     let res = app
@@ -635,6 +745,134 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn tasks_app_renders_sidebar_enforces_app_guard_and_pwa_manifest() {
+    let boiler = Router::new()
+        .route(
+            "/api/me",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth.contains("bm90YXNrczp") {
+                    // user "notasks" without tasks app enabled
+                    axum::Json(json!({
+                        "user_id": "u-no",
+                        "username": "notasks",
+                        "role": "user",
+                        "lang": "de",
+                        "apps": [
+                            {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true}
+                        ]
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "user_id": "u-1",
+                        "username": "alice",
+                        "role": "user",
+                        "lang": "de",
+                        "apps": [
+                            {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true},
+                            {"id": "tasks", "kind": "builtin", "name": "Tasks", "url": "/tasks", "icon": "tasks", "sort_order": 10, "always_enabled": false}
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/tasks/lists",
+            get(|| async {
+                axum::Json(json!({
+                    "lists": [
+                        {"id": "l-1", "owner_id": "u-1", "name": "Einkäufe", "color": "#3EE6B0", "sort_order": 0, "created_at": 1, "updated_at": 1, "access": "owner", "open_count": 1}
+                    ],
+                    "counts": {"today": 1, "upcoming": 1, "overdue": 0, "assigned": 1, "all": 1, "completed": 0}
+                }))
+            }),
+        )
+        .route("/api/tasks/tags", get(|| async { axum::Json(json!(["Kaffee"])) }))
+        .route(
+            "/api/tasks",
+            get(|| async {
+                axum::Json(json!([{
+                    "id": "t-1",
+                    "list_id": "l-1",
+                    "title": "Bohnen kaufen",
+                    "description": "https://roaster.example",
+                    "priority": "high",
+                    "due_date": "2026-12-21",
+                    "completed": false,
+                    "completed_at": null,
+                    "assignee_id": "u-1",
+                    "assignee_name": "Alice",
+                    "tags": ["Kaffee"],
+                    "attachments": [
+                        {"node_id": "n-secret", "accessible": false, "name": null, "path": null, "kind": null}
+                    ],
+                    "created_by": "u-1",
+                    "created_at": 1,
+                    "updated_at": 1
+                }]))
+            }),
+        );
+
+    let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(b_listener, boiler).await.unwrap() });
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url: format!("http://{b_addr}"),
+            public_boiler_url: format!("http://{b_addr}"),
+            boiler_auth_token: String::new(),
+            ristretto_url: "http://127.0.0.1:9".to_string(),
+            cupping_url: "http://127.0.0.1:9".to_string(),
+        },
+        client: reqwest::Client::new(),
+    });
+
+    // Authorized user sees Tasks sidebar, smart views, list, task, neutral inaccessible attachment notice, and tasks PWA tags
+    let alice_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "alice:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/tasks").header(header::COOKIE, &alice_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Heute"));
+    assert!(html.contains("Demnächst"));
+    assert!(html.contains("Überfällig"));
+    assert!(html.contains("Einkäufe"));
+    assert!(html.contains("Bohnen kaufen"));
+    assert!(html.contains("Kein Zugriff auf Datei"));
+    assert!(html.contains("href=\"/apps/tasks/manifest.webmanifest\""));
+    assert!(html.contains("name=\"apple-mobile-web-app-title\" content=\"Aufgaben\""));
+
+    // User without `tasks` app enabled gets 403 Forbidden
+    let no_tasks_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "notasks:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/tasks").header(header::COOKIE, &no_tasks_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // PWA manifest for tasks
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/tasks/manifest.webmanifest").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(manifest["id"], "/apps/tasks");
+    assert_eq!(manifest["start_url"], "/tasks");
+    assert_eq!(manifest["scope"], "/");
 }
 
 async fn post_form(app: &Router, cookie: &str, uri: &str, form: &str) -> axum::response::Response {

@@ -7,6 +7,7 @@ pub mod image_meta;
 pub mod ocs;
 pub mod shares;
 pub mod storage;
+pub mod tasks;
 pub mod tus;
 pub mod webdav;
 pub mod wopi;
@@ -14,7 +15,7 @@ pub mod wopi;
 use axum::{
     Router,
     middleware,
-    routing::{any, delete, get, head, options, patch, post},
+    routing::{any, delete, get, head, options, patch, post, put},
 };
 
 use crate::{config::Config, events::EventDispatcher, storage::Storage};
@@ -39,6 +40,33 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ocs/v2.php/cloud/user", get(ocs::ocs_user))
         .route("/graph/v1.0/me/drives", get(ocs::graph_me_drives))
         .route("/api/me", get(shares::get_me))
+        .route("/api/apps", get(shares::list_my_apps))
+        .route("/api/tasks", get(tasks::list_tasks).post(tasks::create_task))
+        .route("/api/tasks/tags", get(tasks::list_tags))
+        .route(
+            "/api/tasks/lists",
+            get(tasks::get_lists).post(tasks::create_list),
+        )
+        .route(
+            "/api/tasks/lists/{list_id}",
+            patch(tasks::update_list).delete(tasks::delete_list),
+        )
+        .route(
+            "/api/tasks/lists/{list_id}/shares",
+            get(tasks::get_list_shares).post(tasks::create_list_share),
+        )
+        .route(
+            "/api/tasks/lists/{list_id}/shares/{share_id}",
+            delete(tasks::delete_list_share),
+        )
+        .route(
+            "/api/tasks/lists/{list_id}/assignees",
+            get(tasks::get_list_assignees),
+        )
+        .route(
+            "/api/tasks/{task_id}",
+            patch(tasks::update_task).delete(tasks::delete_task),
+        )
         .route("/api/me/lang", patch(shares::update_my_lang))
         .route("/api/me/usage", get(files::usage))
         .route("/api/trash", get(files::list_trash).post(files::trash_paths).delete(files::empty))
@@ -93,6 +121,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/admin/groups/{group_id}/members/{user_id}",
             delete(admin::remove_group_member),
+        )
+        .route(
+            "/api/admin/groups/{group_id}/apps/{app_id}",
+            put(admin::set_group_app),
+        )
+        .route(
+            "/api/admin/apps",
+            get(admin::list_apps).post(admin::create_app),
+        )
+        .route(
+            "/api/admin/apps/{app_id}",
+            patch(admin::update_app).delete(admin::delete_app),
         )
         .route("/api/wopi/session/{file_id}", post(wopi::create_wopi_session))
         .route(

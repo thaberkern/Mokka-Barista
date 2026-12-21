@@ -13,6 +13,18 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.25.0] - 2026-12-21
+### Added
+- **core**: Domain-Modelle für die Aufgabenverwaltung in `crates/core/src/tasks.rs` (`TaskPriority`, `TaskSharePerm`, `TaskList`, `TaskListShare`, `TaskAssigneeOption`, `TaskSmartCounts`, `TaskListsOverview`, `TaskAttachment`, `TaskItem`).
+- **boiler**: Eingebaute App `tasks` (`/tasks`, deaktivierbar je Benutzergruppe), SQLite-Tabellen (`task_lists`, `task_list_shares`, `tasks`, `task_tags`, `task_attachments`) inkl. Kaskaden-/Benutzer-/Gruppen-Aufräumen, REST-API `/api/tasks*` mit `require_app("tasks")`, Listen-Freigaben für Benutzer und Gruppen (`read`/`write`, `write` gewinnt bei Kombination), Smart-Ansichten, Suche/Filter/Sortierung, Datums-/Tag-/Assignee-Validierung sowie `check_node_access`-geschützte Drive-Verknüpfungen (`accessible: false` ohne Metadaten-Leak).
+- **crema**: Aufgaben-App unter `/tasks` und `/tasks/list/{id}` (`crates/crema/src/ui/tasks.rs`, `tasks.css`, `tasks.js`) mit eigener Seitenleiste (Smart-Ansichten, Meine Listen, Mit mir geteilt), Schnelleingabe, Filter-/Sortierleiste, rechtem Detail-Panel (inkl. sicherer Link-Erkennung in Beschreibungen, Tag-Vorschlägen, Assignee-Auswahl und Drive-Datei-Picker), Listen-Freigabedialog, `/api/tasks*`- & `/api/share-targets`-Proxy sowie eigenem PWA-/iOS-Manifest (`/apps/tasks/manifest.webmanifest`).
+
+## [0.24.0] - 2026-12-21
+### Added
+- **core**: Gemeinsame Typen `AppKind` und `AppInfo`, `AdminOverview.apps` sowie `GroupInfo.disabled_apps` für App-Umschaltung und gruppenbasierte App-Freigabe (`specs/002-app-switcher.md`).
+- **boiler**: SQLite-Tabellen `external_apps` und `group_app_overrides`, Opt-out-/ODER-Berechtigungslogik mit Admin-Bypass und nicht deaktivierbarer Basis-App `drive`, `require_app`-Guard am WebDAV-Handler, `apps` in `GET /api/me`, `GET /api/apps` sowie Admin-Endpunkte `/api/admin/apps*` und `PUT /api/admin/groups/{group_id}/apps/{app_id}` inkl. URL-Validierung.
+- **crema**: 3×3-App-Switcher-Menü in der Headerleiste (im Standalone-/PWA-Modus ausgeblendet), sichere Darstellung externer Links (`target="_blank" rel="noopener noreferrer"`, Schema-Prüfung), App-Freigabe-Schalter im Admin-Tab „Gruppen“, neuer Admin-Tab „Apps“ (eingebaute Apps & CRUD für externe App-Links), app-spezifische PWA-/iOS-Endpunkte (`/apps/{app_id}/manifest.webmanifest`, Icons) sowie `?next=`-Login-Rücksprung.
+
 ## [0.23.0] - 2026-12-21
 ### Added
 - **cupping**: Foto-Extraktor (`extract/image.rs`) mit EXIF-Suchtext über `boiler /api/image-meta`, Offline-Reverse-Geocoding (`extract/geocode.rs`, eingebaute Städtetabelle + optionales GeoNames `cities15000.txt` via `GEOCODE_DATA_PATH`), HEIC-/Großbild-Skalierung über `ristretto` und Tesseract-OCR (`deu+eng+spa`, `nice -n 10`, Konfidenz-Filter `OCR_MIN_CONFIDENCE=60`).

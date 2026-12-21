@@ -9,7 +9,7 @@ use argon2::{
     password_hash::SaltString,
 };
 use mokkabarista_core::model::{
-    TrashEntry, AdminOverview, AdminSpaceSummary, AdminUserSummary, SpaceMember,
+    TrashEntry, AdminOverview, AdminSpaceSummary, AdminUserSummary, AppInfo, AppKind, SpaceMember,
     GroupInfo, NodeKind, NodeMetadata, ShareEntry, SharePermission, ShareTargetKind, SpaceInfo,
     TusUploadSession, UserAccount, UserRole, normalize_lang,
 };
@@ -42,7 +42,7 @@ impl From<rusqlite::Error> for StorageError {
 
 #[derive(Clone)]
 pub struct Storage {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
     blobs_dir: PathBuf,
     tus_dir: PathBuf,
     oc_uploads_dir: PathBuf,
@@ -173,6 +173,67 @@ impl Storage {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (user_id, node_id)
             );
+            CREATE TABLE IF NOT EXISTS external_apps (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT 'globe',
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS group_app_overrides (
+                group_id TEXT NOT NULL,
+                app_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                PRIMARY KEY (group_id, app_id)
+            );
+            CREATE TABLE IF NOT EXISTS task_lists (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT '#3EE6B0',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_list_shares (
+                id TEXT PRIMARY KEY,
+                list_id TEXT NOT NULL,
+                target_kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                perm TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(list_id, target_kind, target_id)
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                list_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                priority INTEGER NOT NULL DEFAULT 0,
+                due_date TEXT,
+                completed INTEGER NOT NULL DEFAULT 0,
+                completed_at INTEGER,
+                assignee_id TEXT,
+                created_by TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_tags (
+                task_id TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (task_id, tag)
+            );
+            CREATE TABLE IF NOT EXISTS task_attachments (
+                task_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                added_by TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (task_id, node_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_list_done ON tasks(list_id, completed, due_date);
+            CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id, completed);
+            CREATE INDEX IF NOT EXISTS idx_task_tags_tag ON task_tags(tag);
             ",
         )?;
 
@@ -1483,10 +1544,17 @@ impl Storage {
             let members = mstmt
                 .query_map(params![id], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut dstmt = conn.prepare(
+                "SELECT app_id FROM group_app_overrides WHERE group_id = ?1 AND enabled = 0 ORDER BY app_id ASC",
+            )?;
+            let disabled_apps = dstmt
+                .query_map(params![id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
             out.push(GroupInfo {
                 id,
                 name,
                 members,
+                disabled_apps,
                 created_at,
             });
         }
@@ -1517,6 +1585,7 @@ impl Storage {
             id,
             name: clean.to_string(),
             members: Vec::new(),
+            disabled_apps: Vec::new(),
             created_at: now,
         })
     }
@@ -1599,6 +1668,28 @@ impl Storage {
             )?;
             tx.execute("DELETE FROM group_members WHERE user_id = ?1", params![id])?;
             tx.execute("DELETE FROM favorites WHERE user_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM task_list_shares WHERE target_kind = 'user' AND target_id = ?1",
+                params![id],
+            )?;
+            tx.execute("UPDATE tasks SET assignee_id = NULL WHERE assignee_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM task_tags WHERE task_id IN (SELECT t.id FROM tasks t JOIN task_lists l ON l.id = t.list_id WHERE l.owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM task_attachments WHERE task_id IN (SELECT t.id FROM tasks t JOIN task_lists l ON l.id = t.list_id WHERE l.owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM tasks WHERE list_id IN (SELECT id FROM task_lists WHERE owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM task_list_shares WHERE list_id IN (SELECT id FROM task_lists WHERE owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM task_lists WHERE owner_id = ?1", params![id])?;
             tx.execute("UPDATE trash SET deleted_by = ?1 WHERE deleted_by = ?2", params![new_owner_id, id])?;
             tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
             tx.commit()?;
@@ -1639,6 +1730,11 @@ impl Storage {
             return Err(StorageError::NotFound(id.to_string()));
         }
         tx.execute("DELETE FROM group_members WHERE group_id = ?1", params![id])?;
+        tx.execute("DELETE FROM group_app_overrides WHERE group_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM task_list_shares WHERE target_kind = 'group' AND target_id = ?1",
+            params![id],
+        )?;
         tx.execute(
             "DELETE FROM shares WHERE target_kind = 'group' AND target_id = ?1",
             params![id],
@@ -1730,7 +1826,231 @@ impl Storage {
             });
         }
 
-        Ok(AdminOverview { users: user_rows, groups, spaces: space_rows })
+        drop(conn);
+        let apps = self.list_all_apps()?;
+        Ok(AdminOverview { users: user_rows, groups, spaces: space_rows, apps })
+    }
+
+    pub fn builtin_apps() -> Vec<AppInfo> {
+        vec![
+            AppInfo {
+                id: "drive".to_string(),
+                kind: AppKind::Builtin,
+                name: "Files".to_string(),
+                url: "/".to_string(),
+                icon: "folder".to_string(),
+                sort_order: 0,
+                always_enabled: true,
+            },
+            AppInfo {
+                id: "tasks".to_string(),
+                kind: AppKind::Builtin,
+                name: "Tasks".to_string(),
+                url: "/tasks".to_string(),
+                icon: "tasks".to_string(),
+                sort_order: 10,
+                always_enabled: false,
+            },
+        ]
+    }
+
+    pub fn list_all_apps(&self) -> Result<Vec<AppInfo>, StorageError> {
+        let mut apps = Self::builtin_apps();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, url, icon, sort_order FROM external_apps ORDER BY sort_order ASC, name ASC",
+        )?;
+        let ext = stmt
+            .query_map([], |r| {
+                Ok(AppInfo {
+                    id: r.get(0)?,
+                    kind: AppKind::External,
+                    name: r.get(1)?,
+                    url: r.get(2)?,
+                    icon: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    always_enabled: false,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        apps.extend(ext);
+        apps.sort_by(|a, b| {
+            a.sort_order
+                .cmp(&b.sort_order)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(apps)
+    }
+
+    pub fn create_external_app(
+        &self,
+        name: &str,
+        url: &str,
+        icon: &str,
+        sort_order: i32,
+    ) -> Result<AppInfo, StorageError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(StorageError::InvalidPath("empty app name".to_string()));
+        }
+        let clean_url = validate_external_url(url)?;
+        let clean_icon = normalize_app_icon(icon);
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO external_apps (id, name, url, icon, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, clean_name, clean_url, clean_icon, sort_order, now],
+        )?;
+        Ok(AppInfo {
+            id,
+            kind: AppKind::External,
+            name: clean_name.to_string(),
+            url: clean_url,
+            icon: clean_icon.to_string(),
+            sort_order,
+            always_enabled: false,
+        })
+    }
+
+    pub fn update_external_app(
+        &self,
+        id: &str,
+        name: &str,
+        url: &str,
+        icon: &str,
+        sort_order: i32,
+    ) -> Result<AppInfo, StorageError> {
+        if Self::builtin_apps().iter().any(|a| a.id == id) {
+            return Err(StorageError::InvalidPath("cannot edit builtin app".to_string()));
+        }
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(StorageError::InvalidPath("empty app name".to_string()));
+        }
+        let clean_url = validate_external_url(url)?;
+        let clean_icon = normalize_app_icon(icon);
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE external_apps SET name = ?1, url = ?2, icon = ?3, sort_order = ?4 WHERE id = ?5",
+            params![clean_name, clean_url, clean_icon, sort_order, id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        Ok(AppInfo {
+            id: id.to_string(),
+            kind: AppKind::External,
+            name: clean_name.to_string(),
+            url: clean_url,
+            icon: clean_icon.to_string(),
+            sort_order,
+            always_enabled: false,
+        })
+    }
+
+    pub fn delete_external_app(&self, id: &str) -> Result<(), StorageError> {
+        if Self::builtin_apps().iter().any(|a| a.id == id) {
+            return Err(StorageError::InvalidPath("cannot delete builtin app".to_string()));
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute("DELETE FROM external_apps WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(id.to_string()));
+        }
+        tx.execute("DELETE FROM group_app_overrides WHERE app_id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_group_app_enabled(
+        &self,
+        group_id: &str,
+        app_id: &str,
+        enabled: bool,
+    ) -> Result<(), StorageError> {
+        let all_apps = self.list_all_apps()?;
+        let Some(app) = all_apps.iter().find(|a| a.id == app_id) else {
+            return Err(StorageError::NotFound(app_id.to_string()));
+        };
+        if !enabled && app.always_enabled {
+            return Err(StorageError::InvalidPath("app_always_enabled".to_string()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let group_exists: Option<String> = conn
+            .query_row("SELECT id FROM groups WHERE id = ?1", params![group_id], |r| r.get(0))
+            .optional()?;
+        if group_exists.is_none() {
+            return Err(StorageError::NotFound(group_id.to_string()));
+        }
+        conn.execute(
+            "INSERT INTO group_app_overrides (group_id, app_id, enabled) VALUES (?1, ?2, ?3)
+             ON CONFLICT(group_id, app_id) DO UPDATE SET enabled = excluded.enabled",
+            params![group_id, app_id, if enabled { 1i64 } else { 0i64 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn effective_apps_for_user(
+        &self,
+        user_id: &str,
+        role: UserRole,
+    ) -> Result<Vec<AppInfo>, StorageError> {
+        let all_apps = self.list_all_apps()?;
+        if role == UserRole::Admin {
+            return Ok(all_apps);
+        }
+        let user_groups: Vec<String> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt =
+                conn.prepare("SELECT group_id FROM group_members WHERE user_id = ?1")?;
+            let rows = stmt
+                .query_map(params![user_id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if user_groups.is_empty() {
+            return Ok(all_apps);
+        }
+
+        let disabled_by_group: Vec<Vec<String>> = {
+            let conn = self.conn.lock().unwrap();
+            let mut out = Vec::with_capacity(user_groups.len());
+            for gid in &user_groups {
+                let mut stmt = conn.prepare(
+                    "SELECT app_id FROM group_app_overrides WHERE group_id = ?1 AND enabled = 0",
+                )?;
+                let list = stmt
+                    .query_map(params![gid], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                out.push(list);
+            }
+            out
+        };
+
+        Ok(all_apps
+            .into_iter()
+            .filter(|app| {
+                if app.always_enabled {
+                    return true;
+                }
+                disabled_by_group
+                    .iter()
+                    .any(|disabled| !disabled.iter().any(|d| d == &app.id))
+            })
+            .collect())
+    }
+
+    pub fn user_has_app(
+        &self,
+        user_id: &str,
+        role: UserRole,
+        app_id: &str,
+    ) -> Result<bool, StorageError> {
+        let apps = self.effective_apps_for_user(user_id, role)?;
+        Ok(apps.iter().any(|a| a.id == app_id))
     }
 
     /// All files at or below `path` (for search/thumbnail events).
@@ -2067,6 +2387,35 @@ fn validate_segment(seg: &str) -> Result<(), StorageError> {
         return Err(StorageError::InvalidPath(format!("invalid path segment: {seg}")));
     }
     Ok(())
+}
+
+fn validate_external_url(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err(StorageError::InvalidPath("app_invalid_url".to_string()));
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| StorageError::InvalidPath("app_invalid_url".to_string()))?;
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || host.contains(' ') {
+        return Err(StorageError::InvalidPath("app_invalid_url".to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_app_icon(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "folder" => "folder",
+        "calendar" => "calendar",
+        "mail" => "mail",
+        "chat" => "chat",
+        "notes" => "notes",
+        "code" => "code",
+        "tasks" => "tasks",
+        _ => "globe",
+    }
 }
 
 pub fn normalize_path(raw: &str) -> Result<String, StorageError> {

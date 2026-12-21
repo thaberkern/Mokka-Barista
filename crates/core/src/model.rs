@@ -194,12 +194,32 @@ pub struct AdminSpaceSummary {
     pub storage_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppKind {
+    Builtin,
+    External,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppInfo {
+    pub id: String,
+    pub kind: AppKind,
+    pub name: String,
+    pub url: String,
+    pub icon: String,
+    pub sort_order: i32,
+    pub always_enabled: bool,
+}
+
 /// Everything the admin area needs in one request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminOverview {
     pub users: Vec<AdminUserSummary>,
     pub groups: Vec<GroupInfo>,
     pub spaces: Vec<AdminSpaceSummary>,
+    #[serde(default)]
+    pub apps: Vec<AppInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +227,8 @@ pub struct GroupInfo {
     pub id: String,
     pub name: String,
     pub members: Vec<String>,
+    #[serde(default)]
+    pub disabled_apps: Vec<String>,
     pub created_at: i64,
 }
 

@@ -14,7 +14,8 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mokkabarista_core::{
     dav_path,
-    model::{AdminOverview, GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, TrashEntry, UserAccount},
+    model::{AdminOverview, AppInfo, GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, TrashEntry, UserAccount},
+    tasks::{TaskItem, TaskListsOverview},
     wopi::WopiSessionResponse,
 };
 use reqwest::Client;
@@ -45,6 +46,14 @@ pub struct MeInfo {
     pub lang: String,
     #[serde(default)]
     pub has_avatar: bool,
+    #[serde(default)]
+    pub apps: Vec<AppInfo>,
+}
+
+impl MeInfo {
+    pub fn has_app(&self, app_id: &str) -> bool {
+        self.role == "admin" || app_id == "drive" || self.apps.iter().any(|a| a.id == app_id)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +132,8 @@ fn default_lang() -> String {
 pub struct LoginQuery {
     #[serde(default)]
     pub lang: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +208,31 @@ pub struct ThumbnailQuery {
 pub struct LoginForm {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminAppForm {
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_app_icon")]
+    pub icon: String,
+    #[serde(default = "default_sort_order")]
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GroupAppToggleForm {
+    pub enabled: String,
+}
+
+fn default_app_icon() -> String {
+    "globe".to_string()
+}
+
+fn default_sort_order() -> i32 {
+    100
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,6 +387,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/apple-touch-icon.png", get(apple_touch_icon))
         .route("/icon-192.png", get(icon_192))
         .route("/icon-512.png", get(icon_512))
+        .route("/apps/{app_id}/manifest.webmanifest", get(app_manifest))
+        .route("/apps/{app_id}/apple-touch-icon.png", get(app_apple_touch_icon))
+        .route("/apps/{app_id}/icon-192.png", get(app_icon_192))
+        .route("/apps/{app_id}/icon-512.png", get(app_icon_512))
+        .route("/apps/{app_id}/favicon.svg", get(app_favicon_svg))
+        .route("/apps/{app_id}/favicon.ico", get(app_favicon_ico))
         .route("/manifest.webmanifest", get(web_manifest))
         .route("/assets/fonts/geist-latin.woff2", get(font_geist))
         .route("/assets/fonts/geist-mono-latin.woff2", get(font_geist_mono))
@@ -393,6 +435,13 @@ pub fn build_router(state: AppState) -> Router {
             "/admin/groups/{id}/members/remove",
             post(admin_remove_group_member),
         )
+        .route(
+            "/admin/groups/{group_id}/apps/{app_id}",
+            post(admin_toggle_group_app),
+        )
+        .route("/admin/apps", post(admin_create_app))
+        .route("/admin/apps/{app_id}/edit", post(admin_edit_app))
+        .route("/admin/apps/{app_id}/delete", post(admin_delete_app))
         .route("/actions/mkdir", post(action_mkdir))
         .route("/actions/mkfile", post(action_mkfile))
         .route("/actions/upload", post(action_upload))
@@ -410,6 +459,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fs/transfer", post(api_fs_transfer))
         .route("/api/fs/mkdirs", post(api_fs_mkdirs))
         .route("/api/children", get(api_children))
+        .route("/api/share-targets", get(api_share_targets))
+        .route("/tasks", get(tasks_page))
+        .route("/tasks/list/{list_id}", get(tasks_list_page))
+        .route("/api/tasks", any(api_tasks_root))
+        .route("/api/tasks/{*rest}", any(api_tasks_proxy))
         .route("/api/zip", post(api_zip))
         .route("/api/usage", get(api_usage))
         .route("/api/image-meta", get(api_image_meta))
@@ -504,7 +558,8 @@ async fn login_page(
     Query(q): Query<LoginQuery>,
 ) -> impl IntoResponse {
     let lang = detect_login_lang(q.lang.as_deref(), &headers_map);
-    Html(ui::render_login_html(lang, false))
+    let next = sanitize_next(q.next.as_deref());
+    Html(ui::render_login_html(lang, false, &next))
 }
 
 async fn login_submit(
@@ -512,11 +567,12 @@ async fn login_submit(
     headers_map: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    let next = sanitize_next(form.next.as_deref());
     let creds = STANDARD.encode(format!("{}:{}", form.username.trim(), form.password));
     let auth_header = format!("Basic {creds}");
     match fetch_me(&state, &auth_header).await {
         Some(_) => {
-            let mut res = Redirect::to("/").into_response();
+            let mut res = Redirect::to(&next).into_response();
             let cookie = format!("{AUTH_COOKIE}={creds}; Path=/; HttpOnly; SameSite=Lax");
             if let Ok(hv) = HeaderValue::from_str(&cookie) {
                 res.headers_mut().insert(header::SET_COOKIE, hv);
@@ -527,11 +583,116 @@ async fn login_submit(
             let lang = detect_login_lang(None, &headers_map);
             (
                 StatusCode::UNAUTHORIZED,
-                Html(ui::render_login_html(lang, true)),
+                Html(ui::render_login_html(lang, true, &next)),
             )
                 .into_response()
         }
     }
+}
+
+fn sanitize_next(raw: Option<&str>) -> String {
+    let Some(s) = raw.map(str::trim) else {
+        return "/".to_string();
+    };
+    if s.starts_with('/') && !s.starts_with("//") && !s.chars().any(|c| c.is_control()) {
+        s.to_string()
+    } else {
+        "/".to_string()
+    }
+}
+
+const TASKS_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B2545"/><path d="M18 33l10 10 18-20" fill="none" stroke="#3EE6B0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
+async fn app_manifest(
+    Path(app_id): Path<String>,
+    headers_map: HeaderMap,
+) -> Response {
+    let lang = detect_login_lang(None, &headers_map);
+    let (app_name, start_url) = match app_id.as_str() {
+        "drive" => (
+            match lang {
+                i18n::Lang::De => "Dateien",
+                i18n::Lang::En => "Files",
+            },
+            "/",
+        ),
+        "tasks" => (
+            match lang {
+                i18n::Lang::De => "Aufgaben",
+                i18n::Lang::En => "Tasks",
+            },
+            "/tasks",
+        ),
+        _ => return (StatusCode::NOT_FOUND, "Unknown app").into_response(),
+    };
+    let manifest = serde_json::json!({
+        "id": format!("/apps/{app_id}"),
+        "name": app_name,
+        "short_name": app_name,
+        "start_url": start_url,
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#F5F7FA",
+        "theme_color": "#0B2545",
+        "icons": [
+            { "src": format!("/apps/{app_id}/icon-192.png"), "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+            { "src": format!("/apps/{app_id}/icon-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+            { "src": format!("/apps/{app_id}/favicon.svg"), "sizes": "any", "type": "image/svg+xml" }
+        ]
+    });
+    let mut res = (StatusCode::OK, manifest.to_string()).into_response();
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    res
+}
+
+async fn app_apple_touch_icon(Path(app_id): Path<String>) -> Response {
+    if !matches!(app_id.as_str(), "drive" | "tasks") {
+        return (StatusCode::NOT_FOUND, "Unknown app").into_response();
+    }
+    apple_touch_icon().await.into_response()
+}
+
+async fn app_icon_192(Path(app_id): Path<String>) -> Response {
+    if !matches!(app_id.as_str(), "drive" | "tasks") {
+        return (StatusCode::NOT_FOUND, "Unknown app").into_response();
+    }
+    icon_192().await.into_response()
+}
+
+async fn app_icon_512(Path(app_id): Path<String>) -> Response {
+    if !matches!(app_id.as_str(), "drive" | "tasks") {
+        return (StatusCode::NOT_FOUND, "Unknown app").into_response();
+    }
+    icon_512().await.into_response()
+}
+
+async fn app_favicon_svg(Path(app_id): Path<String>) -> Response {
+    match app_id.as_str() {
+        "drive" => favicon_svg().await.into_response(),
+        "tasks" => {
+            let mut res = (StatusCode::OK, TASKS_FAVICON_SVG).into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+            );
+            res
+        }
+        _ => (StatusCode::NOT_FOUND, "Unknown app").into_response(),
+    }
+}
+
+async fn app_favicon_ico(Path(app_id): Path<String>) -> Response {
+    if !matches!(app_id.as_str(), "drive" | "tasks") {
+        return (StatusCode::NOT_FOUND, "Unknown app").into_response();
+    }
+    favicon_ico().await.into_response()
 }
 
 fn detect_login_lang(query_lang: Option<&str>, headers_map: &HeaderMap) -> i18n::Lang {
@@ -1508,6 +1669,7 @@ async fn admin_page(
     let tab = match q.tab.as_deref() {
         Some("groups") => "groups",
         Some("spaces") => "spaces",
+        Some("apps") => "apps",
         _ => "users",
     };
     Html(ui::render_admin_html(
@@ -1523,11 +1685,140 @@ async fn admin_page(
 
 async fn fetch_search_status(state: &AppState) -> Option<SearchIndexStatus> {
     let url = format!("{}/status", state.config.cupping_url.trim_end_matches('/'));
-    let resp = state.client.get(&url).send().await.ok()?;
+    let resp = state
+        .client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     resp.json::<SearchIndexStatus>().await.ok()
+}
+
+async fn admin_create_app(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Form(form): Form<AdminAppForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let url = format!("{}/api/admin/apps", state.config.boiler_url.trim_end_matches('/'));
+    let resp = state
+        .client
+        .post(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .json(&serde_json::json!({
+            "name": form.name,
+            "url": form.url,
+            "icon": form.icon,
+            "sort_order": form.sort_order,
+        }))
+        .send()
+        .await;
+    let status = match resp {
+        Ok(r) if r.status().is_success() => "app_created",
+        Ok(r) if r.status() == StatusCode::BAD_REQUEST => "app_invalid_url",
+        _ => "failed",
+    };
+    Redirect::to(&format!("/admin?tab=apps&status={status}")).into_response()
+}
+
+async fn admin_edit_app(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(app_id): Path<String>,
+    Form(form): Form<AdminAppForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let url = format!(
+        "{}/api/admin/apps/{}",
+        state.config.boiler_url.trim_end_matches('/'),
+        urlencoding::encode(&app_id)
+    );
+    let resp = state
+        .client
+        .patch(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .json(&serde_json::json!({
+            "name": form.name,
+            "url": form.url,
+            "icon": form.icon,
+            "sort_order": form.sort_order,
+        }))
+        .send()
+        .await;
+    let status = match resp {
+        Ok(r) if r.status().is_success() => "app_updated",
+        Ok(r) if r.status() == StatusCode::BAD_REQUEST => "app_invalid_url",
+        _ => "failed",
+    };
+    Redirect::to(&format!("/admin?tab=apps&status={status}")).into_response()
+}
+
+async fn admin_delete_app(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(app_id): Path<String>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let url = format!(
+        "{}/api/admin/apps/{}",
+        state.config.boiler_url.trim_end_matches('/'),
+        urlencoding::encode(&app_id)
+    );
+    let resp = state
+        .client
+        .delete(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await;
+    let status = match resp {
+        Ok(r) if r.status().is_success() => "app_deleted",
+        _ => "failed",
+    };
+    Redirect::to(&format!("/admin?tab=apps&status={status}")).into_response()
+}
+
+async fn admin_toggle_group_app(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path((group_id, app_id)): Path<(String, String)>,
+    Form(form): Form<GroupAppToggleForm>,
+) -> Response {
+    let auth_hdr = match require_admin_session(&state, &headers_map).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let enabled = matches!(form.enabled.trim().to_ascii_lowercase().as_str(), "true" | "1" | "on");
+    let url = format!(
+        "{}/api/admin/groups/{}/apps/{}",
+        state.config.boiler_url.trim_end_matches('/'),
+        urlencoding::encode(&group_id),
+        urlencoding::encode(&app_id)
+    );
+    let resp = state
+        .client
+        .put(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .json(&serde_json::json!({ "enabled": enabled }))
+        .send()
+        .await;
+    let status = match resp {
+        Ok(r) if r.status().is_success() => "group_app_updated",
+        _ => "failed",
+    };
+    Redirect::to(&format!("/admin?tab=groups&status={status}")).into_response()
 }
 
 async fn admin_create_user(
@@ -2429,7 +2720,7 @@ async fn api_children(State(state): State<AppState>, headers_map: HeaderMap, Que
             let mut list: Vec<serde_json::Value> = entries
                 .into_iter()
                 .filter(|e| !(rel == "/" && e.path == "/spaces"))
-                .map(|e| serde_json::json!({ "name": e.name, "path": e.path, "is_dir": e.is_dir }))
+                .map(|e| serde_json::json!({ "id": e.id, "name": e.name, "path": e.path, "is_dir": e.is_dir }))
                 .collect();
             list.sort_by(|a, b| {
                 b["is_dir"].as_bool().cmp(&a["is_dir"].as_bool()).then_with(|| {
@@ -2578,4 +2869,213 @@ async fn tus_item(
     body: Bytes,
 ) -> Response {
     tus_forward(&state, &headers_map, method, Some(&id), body).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TasksPageQuery {
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    priority: String,
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    completed: Option<String>,
+}
+
+async fn tasks_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<TasksPageQuery>,
+) -> Response {
+    render_tasks_view(&state, &headers_map, q, None).await
+}
+
+async fn tasks_list_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(list_id): Path<String>,
+    Query(q): Query<TasksPageQuery>,
+) -> Response {
+    render_tasks_view(&state, &headers_map, q, Some(list_id)).await
+}
+
+async fn render_tasks_view(
+    state: &AppState,
+    headers_map: &HeaderMap,
+    q: TasksPageQuery,
+    list_id: Option<String>,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(state, headers_map).await else {
+        let next = match &list_id {
+            Some(lid) => format!("/tasks/list/{}", urlencoding::encode(lid)),
+            None => "/tasks".to_string(),
+        };
+        return Redirect::to(&format!("/login?next={}", urlencoding::encode(&next))).into_response();
+    };
+    if !me.has_app("tasks") {
+        return (StatusCode::FORBIDDEN, "Tasks app is disabled for your account").into_response();
+    }
+    let base = boiler_base(state);
+    let overview: TaskListsOverview = match state
+        .client
+        .get(format!("{base}/api/tasks/lists"))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => TaskListsOverview::default(),
+    };
+    let all_tags: Vec<String> = match state
+        .client
+        .get(format!("{base}/api/tasks/tags"))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    let active_view = if list_id.is_none() {
+        Some(q.view.as_deref().unwrap_or("all"))
+    } else {
+        None
+    };
+    let sort = if q.sort.is_empty() { "due" } else { q.sort.as_str() };
+    let show_completed = q.completed.as_deref() == Some("all")
+        || q.completed.as_deref() == Some("true")
+        || active_view == Some("completed");
+
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(ref lid) = list_id {
+        params.push(("list_id", lid.clone()));
+    } else if let Some(v) = active_view {
+        params.push(("view", v.to_string()));
+    }
+    if !q.q.trim().is_empty() {
+        params.push(("q", q.q.trim().to_string()));
+    }
+    if !q.tag.trim().is_empty() {
+        params.push(("tag", q.tag.trim().to_string()));
+    }
+    if !q.priority.trim().is_empty() {
+        params.push(("priority", q.priority.trim().to_string()));
+    }
+    params.push(("sort", sort.to_string()));
+    if let Some(ref c) = q.completed {
+        params.push(("completed", c.clone()));
+    }
+
+    let tasks_list: Vec<TaskItem> = match state
+        .client
+        .get(format!("{base}/api/tasks"))
+        .query(&params)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    Html(ui::render_tasks_html(
+        &me,
+        &overview,
+        &tasks_list,
+        &all_tags,
+        active_view,
+        list_id.as_deref(),
+        &q.q,
+        &q.tag,
+        &q.priority,
+        sort,
+        show_completed,
+    ))
+    .into_response()
+}
+
+async fn api_tasks_root(
+    State(state): State<AppState>,
+    method: Method,
+    headers_map: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    forward_tasks_api(&state, &headers_map, method, "/api/tasks", uri.query(), body).await
+}
+
+async fn api_tasks_proxy(
+    State(state): State<AppState>,
+    method: Method,
+    headers_map: HeaderMap,
+    Path(rest): Path<String>,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    let path = format!("/api/tasks/{rest}");
+    forward_tasks_api(&state, &headers_map, method, &path, uri.query(), body).await
+}
+
+async fn forward_tasks_api(
+    state: &AppState,
+    headers_map: &HeaderMap,
+    method: Method,
+    path: &str,
+    query: Option<&str>,
+    body: Bytes,
+) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(headers_map) else {
+        return unauthorized();
+    };
+    let mut url = format!("{}{}", boiler_base(state), path);
+    if let Some(q) = query {
+        if !q.is_empty() {
+            url.push('?');
+            url.push_str(q);
+        }
+    }
+    let mut req = state
+        .client
+        .request(method, &url)
+        .header(header::AUTHORIZATION, &auth_hdr);
+    if let Some(ct) = headers_map.get(header::CONTENT_TYPE) {
+        req = req.header(header::CONTENT_TYPE, ct.clone());
+    }
+    let Ok(resp) = req.body(body).send().await else {
+        return (StatusCode::BAD_GATEWAY, "boiler unreachable").into_response();
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+    let bytes = resp.bytes().await.unwrap_or_default();
+    let mut out = (status, bytes).into_response();
+    out.headers_mut().insert(header::CONTENT_TYPE, ct);
+    out
+}
+
+async fn api_share_targets(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    match state
+        .client
+        .get(format!("{}/api/share-targets", boiler_base(&state)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            json_status(StatusCode::OK, r.json().await.unwrap_or(serde_json::Value::Null))
+        }
+        _ => json_status(StatusCode::BAD_GATEWAY, serde_json::Value::Null),
+    }
 }

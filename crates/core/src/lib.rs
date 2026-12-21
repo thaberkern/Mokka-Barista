@@ -4,6 +4,7 @@ pub mod events;
 pub mod dav_path;
 pub mod model;
 pub mod protocol;
+pub mod tasks;
 pub mod wopi;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

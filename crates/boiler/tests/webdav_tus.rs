@@ -1540,6 +1540,272 @@ async fn admin_overview_user_lifecycle_and_lockout_protection() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn app_switcher_permissions_and_external_apps_crud_work() {
+    let (app, dir, _) = test_app();
+    let admin_auth = basic_auth();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/users")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"alice","password":"pw1","role":"user"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let alice: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let alice_id = alice["id"].as_str().unwrap().to_string();
+    let alice_auth = format!("Basic {}", STANDARD.encode("alice:pw1"));
+
+    // Non-admin on /api/admin/apps -> 403
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/admin/apps")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Invalid URL (javascript:) -> 400
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/apps")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"name":"Bad","url":"javascript:alert(1)","icon":"globe","sort_order":10}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Create valid external app
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/apps")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"name":"Wiki","url":"https://wiki.example.org","icon":"notes","sort_order":20}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let ext_app: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let wiki_id = ext_app["id"].as_str().unwrap().to_string();
+
+    // User without group sees all apps (Opt-out: drive + tasks + Wiki)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/apps")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+
+    // Create group g1, add alice, disable Wiki in g1
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/groups")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"g1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let g1: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let g1_id = g1["id"].as_str().unwrap().to_string();
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/admin/groups/{g1_id}/members"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"user_id":"{alice_id}"}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Trying to disable builtin `drive` -> 400
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/admin/groups/{g1_id}/apps/drive"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"enabled":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Disable Wiki in g1 -> alice sees only drive
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/admin/groups/{g1_id}/apps/{wiki_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"enabled":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/apps")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(list.as_array().unwrap().iter().any(|a| a["id"] == "drive"));
+    assert!(!list.as_array().unwrap().iter().any(|a| a["id"] == wiki_id));
+
+    // Admin still sees all apps (bypass)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/apps")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+
+    // Second group g2 (Wiki enabled) -> OR semantics -> alice sees Wiki again
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/groups")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"g2"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let g2: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let g2_id = g2["id"].as_str().unwrap().to_string();
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/admin/groups/{g2_id}/members"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"user_id":"{alice_id}"}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/apps")
+                .header(header::AUTHORIZATION, &alice_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+
+    // Update & delete external app
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/api/admin/apps/{wiki_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"name":"Company Wiki","url":"https://wiki.example.org/home","icon":"globe","sort_order":10}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/admin/apps/{wiki_id}"))
+                .header(header::AUTHORIZATION, &admin_auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 async fn call(app: &axum::Router, method: Method, uri: &str, auth: &str, body: Body) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let mut req = Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, auth);
     if uri.starts_with("/api/") {

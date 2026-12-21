@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use mokkabarista_core::{
-    model::{AdminOverview, AdminUserSummary, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
+    model::{AdminOverview, AdminUserSummary, AppInfo, AppKind, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
+    tasks::{TaskItem, TaskListsOverview},
     wopi::{WopiSessionResponse, is_supported_office_file},
 };
 
@@ -12,6 +13,7 @@ use crate::{
 };
 
 mod browser;
+pub mod tasks;
 pub use browser::render_trash_html;
 
 // Farbschema „Harbor Mint“ (übernommen aus StockHarbor, docs/BRAND.md dort).
@@ -405,6 +407,40 @@ code, pre, kbd { font-family: var(--font-mono); }
 }
 .dropdown-menu.open { display: flex; }
 .dropdown-menu.profile-menu, .dropdown-menu.ctx-menu { right: 0; left: auto; min-width: 200px; }
+.dropdown-menu.app-menu {
+  right: 0; left: auto; width: 280px; padding: .6rem;
+  grid-template-columns: repeat(3, 1fr); gap: .35rem;
+}
+.dropdown-menu.app-menu.open { display: grid; }
+.app-tile {
+  display: flex; flex-direction: column; align-items: center; gap: .35rem;
+  padding: .6rem .35rem; border-radius: 10px; text-decoration: none;
+  color: var(--ink); font-size: .78rem; font-weight: 500; text-align: center;
+}
+.app-tile:hover { background: var(--surface-2); text-decoration: none; }
+.app-tile.active { background: var(--accent-soft, var(--surface-2)); color: var(--accent); font-weight: 600; }
+.app-tile-ic {
+  width: 36px; height: 36px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.app-tile.active .app-tile-ic { border-color: var(--accent); }
+.app-tile-name {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.group-apps {
+  margin-top: .65rem; padding-top: .65rem; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: .35rem;
+}
+.group-apps-title { font-size: .76rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.group-app-row {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  font-size: .85rem; padding: .2rem 0;
+}
+.group-app-label { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; }
+@media (display-mode: standalone) { .app-switcher { display: none; } }
+.is-standalone .app-switcher { display: none; }
 .menu-item {
   display: flex;
   align-items: center;
@@ -1010,6 +1046,24 @@ const SUN_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const MOON_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"##;
 const MONITOR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>"##;
 const SIDEBAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>"##;
+
+const APP_GRID_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>"##;
+
+const GLOBE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>"##;
+
+fn app_icon_svg(icon: &str) -> &'static str {
+    match icon {
+        "folder" => NAV_FOLDER_ICON_SVG,
+        "code" => CODE_ICON_SVG,
+        "notes" | "tasks" => EDIT_ICON_SVG,
+        _ => GLOBE_ICON_SVG,
+    }
+}
+
+fn is_safe_http_url(url: &str) -> bool {
+    let t = url.trim();
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.chars().any(|c| c.is_control())
+}
 const CODE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>"##;
 const WYSIWYG_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>"##;
 const PLUS_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>"##;
@@ -1111,6 +1165,20 @@ fn shell_page(
     active_nav: &str,
     body_html: &str,
 ) -> String {
+    shell_page_with_app(title, me, spaces, lang, active_nav, body_html, "drive", None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shell_page_with_app(
+    title: &str,
+    me: Option<&MeInfo>,
+    spaces: &[SpaceInfo],
+    lang: Lang,
+    active_nav: &str,
+    body_html: &str,
+    active_app: &str,
+    custom_nav: Option<&str>,
+) -> String {
     let txt = t(lang);
     let title_esc = html_escape(title);
     let version = env!("CARGO_PKG_VERSION");
@@ -1200,26 +1268,96 @@ fn shell_page(
                 html_escape(&sp.root_path), txt.shares_btn, txt.shares_btn
             ));
         }
+        let app_switcher_html = {
+            let mut apps_list = me.map(|m| m.apps.clone()).unwrap_or_default();
+            if !apps_list.iter().any(|a| a.id == "drive") {
+                apps_list.insert(
+                    0,
+                    AppInfo {
+                        id: "drive".to_string(),
+                        kind: AppKind::Builtin,
+                        name: "Files".to_string(),
+                        url: "/".to_string(),
+                        icon: "folder".to_string(),
+                        sort_order: 0,
+                        always_enabled: true,
+                    },
+                );
+            }
+            let mut tiles = String::new();
+            for app in &apps_list {
+                let label = match app.id.as_str() {
+                    "drive" => match lang {
+                        Lang::De => "Dateien",
+                        Lang::En => "Files",
+                    },
+                    "tasks" => match lang {
+                        Lang::De => "Aufgaben",
+                        Lang::En => "Tasks",
+                    },
+                    _ => app.name.as_str(),
+                };
+                let ic = app_icon_svg(&app.icon);
+                let act = if app.id == active_app { " active" } else { "" };
+                if app.kind == AppKind::External {
+                    if !is_safe_http_url(&app.url) {
+                        continue;
+                    }
+                    tiles.push_str(&format!(
+                        "<a class=\"app-tile\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" role=\"menuitem\">\
+                           <span class=\"app-tile-ic\">{ic}</span><span class=\"app-tile-name\">{}</span>\
+                         </a>",
+                        html_escape(&app.url),
+                        html_escape(label)
+                    ));
+                } else {
+                    tiles.push_str(&format!(
+                        "<a class=\"app-tile{act}\" href=\"{}\" role=\"menuitem\">\
+                           <span class=\"app-tile-ic\">{ic}</span><span class=\"app-tile-name\">{}</span>\
+                         </a>",
+                        html_escape(&app.url),
+                        html_escape(label)
+                    ));
+                }
+            }
+            format!(
+                "<div class=\"menu-wrap app-switcher\">\
+                   <button type=\"button\" id=\"app-switcher-btn\" class=\"top-icon\" onclick=\"toggleAppMenu(event)\" title=\"Apps\" aria-label=\"Apps\" aria-haspopup=\"true\" aria-expanded=\"false\">{APP_GRID_ICON_SVG}</button>\
+                   <div id=\"app-switcher-menu\" class=\"dropdown-menu app-menu\" role=\"menu\">{tiles}</div>\
+                 </div>"
+            )
+        };
+        let nav_inner = if let Some(cn) = custom_nav {
+            format!("{cn}{admin_nav}")
+        } else {
+            format!(
+                "<a class=\"nav-item {files_act}\" href=\"/\" data-drop=\"/\">{NAV_FOLDER_ICON_SVG}<span>{}</span></a>\
+                 <a class=\"nav-item {fav_act}\" href=\"/favorites\">{STAR_ICON_SVG}<span>{}</span></a>\
+                 <a class=\"nav-item {shared_act}\" href=\"/shared\">{SHARE_ICON_SVG}<span>{}</span></a>\
+                 <a class=\"nav-item {trash_act}\" href=\"/trash\" data-drop-trash=\"1\">{trash_icon}<span>{trash_label}</span></a>\
+                 <hr class=\"nav-sep\"/>\
+                 <div class=\"nav-label\">{}</div>\
+                 {spaces_nav}\
+                 {admin_nav}",
+                txt.personal_space, txt.favorites_label, txt.shares_btn, txt.spaces_section
+            )
+        };
+        let search_action = if active_app == "tasks" { "/tasks" } else { "/" };
+        let brand_href = if active_app == "tasks" { "/tasks" } else { "/" };
+        let side_usage_block = if active_app == "drive" { usage_html } else { String::new() };
         format!(
             "<div class=\"app\">\
                <aside class=\"side\" id=\"side\">\
                  <div class=\"side-head\">\
-                   <a class=\"brand\" href=\"/\" aria-label=\"Mokka Barista\">{LOGO_SVG}{brand_inner}</a>\
+                   <a class=\"brand\" href=\"{brand_href}\" aria-label=\"Mokka Barista\">{LOGO_SVG}{brand_inner}</a>\
                    <button type=\"button\" class=\"side-toggle\" onclick=\"document.getElementById('side').classList.toggle('open')\" aria-label=\"Menu\">{MENU_ICON_SVG}</button>\
                  </div>\
                  <div class=\"side-body\">\
                    <nav class=\"nav-list\">\
-                     <a class=\"nav-item {files_act}\" href=\"/\" data-drop=\"/\">{NAV_FOLDER_ICON_SVG}<span>{}</span></a>\
-                     <a class=\"nav-item {fav_act}\" href=\"/favorites\">{STAR_ICON_SVG}<span>{}</span></a>\
-                     <a class=\"nav-item {shared_act}\" href=\"/shared\">{SHARE_ICON_SVG}<span>{}</span></a>\
-                     <a class=\"nav-item {trash_act}\" href=\"/trash\" data-drop-trash=\"1\">{trash_icon}<span>{trash_label}</span></a>\
-                     <hr class=\"nav-sep\"/>\
-                     <div class=\"nav-label\">{}</div>\
-                     {spaces_nav}\
-                     {admin_nav}\
+                     {nav_inner}\
                    </nav>\
                    <div class=\"side-foot\">\
-                     {usage_html}\
+                     {side_usage_block}\
                      <a class=\"nav-item{settings_nav_act}\" href=\"/settings\">{SETTINGS_ICON_SVG}<span>{settings_label}</span></a>\
                      <form method=\"post\" action=\"/logout\"><button class=\"nav-item\" type=\"submit\">{LOGOUT_ICON_SVG}<span>{}</span></button></form>\
                      <div class=\"sidebar-footer\">Mokka Barista Web UI · v{version}</div>\
@@ -1228,12 +1366,12 @@ fn shell_page(
                </aside>\
                <div class=\"content\">\
                  <header class=\"top-bar\">\
-                   <form class=\"search-pill\" method=\"get\" action=\"/\" role=\"search\">\
+                   <form class=\"search-pill\" method=\"get\" action=\"{search_action}\" role=\"search\">\
                      {SEARCH_ICON_SVG}\
                      <input name=\"q\" placeholder=\"{}\" aria-label=\"{}\"/>\
                      <button class=\"search-btn\" type=\"submit\">{}</button>\
                    </form>\
-                   <div class=\"top-actions\">{details_top_btn}{profile_menu_html}</div>\
+                   <div class=\"top-actions\">{details_top_btn}{app_switcher_html}{profile_menu_html}</div>\
                  </header>\
                  <div class=\"workspace-frame\"><main class=\"main-panel\">{body_html}</main></div>\
                </div>\
@@ -1254,7 +1392,7 @@ fn shell_page(
                  </form>\
                </div>\
              </div>",
-            txt.personal_space, txt.favorites_label, txt.shares_btn, txt.spaces_section, txt.logout_btn,
+            txt.logout_btn,
             txt.search_placeholder, txt.search_btn, txt.search_btn,
             txt.new_space_btn, txt.space_name_placeholder, txt.space_color_label, txt.cancel_btn, txt.ok_btn,
         )
@@ -1300,10 +1438,29 @@ function toggleCtxMenu(e, btn){
 }
 function closeCtxMenus(){
   document.querySelectorAll('.dropdown-menu.open, .submenu-wrap.open').forEach(function(el){ el.classList.remove('open'); });
+  var ab = document.getElementById('app-switcher-btn');
+  if (ab) ab.setAttribute('aria-expanded', 'false');
+}
+function toggleAppMenu(e){
+  if (e) e.stopPropagation();
+  var m = document.getElementById('app-switcher-menu');
+  var b = document.getElementById('app-switcher-btn');
+  var wasOpen = m && m.classList.contains('open');
+  closeCtxMenus();
+  if (m && !wasOpen) {
+    m.classList.add('open');
+    if (b) b.setAttribute('aria-expanded', 'true');
+  }
 }
 document.addEventListener('click', function(e){
   if (!e.target.closest('.menu-wrap')) closeCtxMenus();
 });
+document.addEventListener('keydown', function(e){
+  if (e.key === 'Escape') closeCtxMenus();
+});
+if (window.navigator && window.navigator.standalone) {
+  document.documentElement.classList.add('is-standalone');
+}
 function openSpaceModal(){
   var sm = document.getElementById('space-modal');
   if (sm) sm.classList.add('open');
@@ -1331,14 +1488,23 @@ function toggleDetails(force){
 }
 "#;
 
+    let pwa_app_title = match (active_app, lang) {
+        ("tasks", Lang::De) => "Aufgaben",
+        ("tasks", Lang::En) => "Tasks",
+        (_, Lang::De) => "Dateien",
+        (_, Lang::En) => "Files",
+    };
     format!(
         "<!doctype html><html lang=\"{}\">\
         <head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
         <meta name=\"theme-color\" content=\"#0B2545\">\
-        <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"32x32\"/>\
-        <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\"/>\
-        <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"/>\
-        <link rel=\"manifest\" href=\"/manifest.webmanifest\"/>\
+        <meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\
+        <meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">\
+        <meta name=\"apple-mobile-web-app-title\" content=\"{pwa_app_title}\">\
+        <link rel=\"icon\" href=\"/apps/{active_app}/favicon.ico\" sizes=\"32x32\"/>\
+        <link rel=\"icon\" type=\"image/svg+xml\" href=\"/apps/{active_app}/favicon.svg\"/>\
+        <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apps/{active_app}/apple-touch-icon.png\"/>\
+        <link rel=\"manifest\" href=\"/apps/{active_app}/manifest.webmanifest\"/>\
         <link rel=\"preload\" href=\"/assets/fonts/geist-latin.woff2\" as=\"font\" type=\"font/woff2\" crossorigin/>\
         <title>{title_esc} — Mokka Barista</title><style>{THEME_CSS}{browser_css}</style><script>{theme_js}</script></head>\
         <body>{main_shell}</body></html>",
@@ -1347,8 +1513,55 @@ function toggleDetails(force){
     )
 }
 
-pub fn render_login_html(lang: Lang, invalid_creds: bool) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn render_tasks_html(
+    me: &MeInfo,
+    overview: &TaskListsOverview,
+    tasks_list: &[TaskItem],
+    all_tags: &[String],
+    view: Option<&str>,
+    list_id: Option<&str>,
+    filter_q: &str,
+    filter_tag: &str,
+    filter_prio: &str,
+    filter_sort: &str,
+    show_completed: bool,
+) -> String {
+    let lang = Lang::from_code(&me.lang);
+    let page_title = match lang {
+        Lang::De => "Aufgaben",
+        Lang::En => "Tasks",
+    };
+    let nav = tasks::render_tasks_sidebar(overview, view, list_id, lang);
+    let body = tasks::render_tasks_main(
+        me,
+        overview,
+        tasks_list,
+        all_tags,
+        view,
+        list_id,
+        filter_q,
+        filter_tag,
+        filter_prio,
+        filter_sort,
+        show_completed,
+        lang,
+    );
+    shell_page_with_app(
+        page_title,
+        Some(me),
+        &[],
+        lang,
+        "tasks",
+        &body,
+        "tasks",
+        Some(&nav),
+    )
+}
+
+pub fn render_login_html(lang: Lang, invalid_creds: bool, next: &str) -> String {
     let txt = t(lang);
+    let next_esc = html_escape(next);
     let err_html = if invalid_creds {
         format!("<p class=\"err\">{}</p>", txt.invalid_creds)
     } else {
@@ -1360,6 +1573,7 @@ pub fn render_login_html(lang: Lang, invalid_creds: bool) -> String {
         <p class=\"muted\">{}</p>\
         {err_html}\
         <form method=\"post\" action=\"/login\" style=\"display:flex;flex-direction:column;gap:.75rem\">\
+          <input type=\"hidden\" name=\"next\" value=\"{next_esc}\"/>\
           <input class=\"oc-input\" name=\"username\" placeholder=\"{}\" required/>\
           <input class=\"oc-input\" type=\"password\" name=\"password\" placeholder=\"{}\" required/>\
           <button class=\"btn-primary\" style=\"justify-content:center\" type=\"submit\">{}</button>\
@@ -1732,10 +1946,11 @@ pub fn render_admin_html(
         format!("<a class=\"{cls}\" href=\"/admin?tab={key}\"{cur}>{label}<span class=\"count\">{count}</span></a>")
     };
     let tabs = format!(
-        "<nav class=\"tabs\">{}{}{}</nav>",
+        "<nav class=\"tabs\">{}{}{}{}</nav>",
         tab_link("users", a.tab_users, users.len()),
         tab_link("groups", a.tab_groups, overview.groups.len()),
         tab_link("spaces", a.tab_spaces, overview.spaces.len()),
+        tab_link("apps", "Apps", overview.apps.len()),
     );
 
     let content = match tab {
@@ -1769,6 +1984,54 @@ pub fn render_admin_html(
                 } else {
                     a.members_n.replace("{n}", &g.members.len().to_string())
                 };
+                let mut app_rows = String::new();
+                for app in &overview.apps {
+                    let app_id_enc = urlencoding::encode(&app.id);
+                    let app_label = match app.id.as_str() {
+                        "drive" => match lang { Lang::De => "Dateien", Lang::En => "Files" },
+                        "tasks" => match lang { Lang::De => "Aufgaben", Lang::En => "Tasks" },
+                        _ => app.name.as_str(),
+                    };
+                    let enabled = app.always_enabled || !g.disabled_apps.iter().any(|d| d == &app.id);
+                    let ic = app_icon_svg(&app.icon);
+                    if app.always_enabled {
+                        let always_hint = match lang {
+                            Lang::De => "Immer aktiv",
+                            Lang::En => "Always active",
+                        };
+                        app_rows.push_str(&format!(
+                            "<div class=\"group-app-row\">\
+                               <span class=\"group-app-label\">{ic}<span>{}</span></span>\
+                               <span class=\"hint\">{always_hint}</span>\
+                             </div>",
+                            html_escape(app_label)
+                        ));
+                    } else {
+                        let next_val = if enabled { "false" } else { "true" };
+                        let btn_label = match (lang, enabled) {
+                            (Lang::De, true) => "Aktiv",
+                            (Lang::De, false) => "Deaktiviert",
+                            (Lang::En, true) => "Active",
+                            (Lang::En, false) => "Disabled",
+                        };
+                        let btn_cls = if enabled { "btn-outline btn-sm" } else { "btn-sm" };
+                        app_rows.push_str(&format!(
+                            "<div class=\"group-app-row\">\
+                               <span class=\"group-app-label\">{ic}<span>{}</span></span>\
+                               <form method=\"post\" action=\"/admin/groups/{gid}/apps/{app_id_enc}\">\
+                                 <input type=\"hidden\" name=\"enabled\" value=\"{next_val}\"/>\
+                                 <button type=\"submit\" class=\"{btn_cls}\">{btn_label}</button>\
+                               </form>\
+                             </div>",
+                            html_escape(app_label)
+                        ));
+                    }
+                }
+                let group_apps_html = if app_rows.is_empty() {
+                    String::new()
+                } else {
+                    format!("<div class=\"group-apps\"><div class=\"group-apps-title\">Apps</div>{app_rows}</div>")
+                };
                 cards.push_str(&format!(
                     "<div class=\"admin-card\" data-members=\"{members}\">\
                        <div class=\"admin-card-head\"><span class=\"icon-tile\">{USERS_ICON_SVG}</span>\
@@ -1780,6 +2043,7 @@ pub fn render_admin_html(
                              <button type=\"button\" class=\"menu-item danger\" role=\"menuitem\" data-action=\"/admin/groups/{gid}/delete\" data-title=\"{dtitle}\" data-desc=\"{ddesc}\" data-btn=\"{dbtn}\" onclick=\"adminConfirm(this)\">{DELETE_ICON_SVG}<span>{delete}</span></button>\
                            </div></div></div>\
                        <div class=\"chips\">{chips}</div>\
+                       {group_apps_html}\
                        <div class=\"card-foot\"><button type=\"button\" class=\"btn-outline btn-sm\" data-action=\"/admin/groups/{gid}/members\" data-desc=\"{adesc}\" onclick=\"adminAddMember(this)\">{PLUS_ICON_SVG}{add}</button></div>\
                      </div>",
                     members = html_escape(&g.members.join(" ")),
@@ -1884,6 +2148,126 @@ pub fn render_admin_html(
             } else {
                 format!("<div class=\"card-grid\">{cards}</div>")
             }
+        }
+        "apps" => {
+            let mut builtin_cards = String::new();
+            let mut external_cards = String::new();
+            let (lbl_builtin, lbl_ext, lbl_new, lbl_always, lbl_empty_ext, lbl_url, lbl_icon, lbl_order, lbl_edit_title, lbl_del_title, lbl_del_desc) = match lang {
+                Lang::De => (
+                    "Eingebaute Apps",
+                    "Externe App-Links",
+                    "Neuer App-Link",
+                    "Immer aktiv",
+                    "Noch keine externen App-Links angelegt.",
+                    "URL (https://…)",
+                    "Icon",
+                    "Sortierung",
+                    "App-Link bearbeiten",
+                    "App-Link löschen",
+                    "Möchtest du den App-Link \"{name}\" wirklich löschen?",
+                ),
+                Lang::En => (
+                    "Built-in apps",
+                    "External app links",
+                    "New app link",
+                    "Always active",
+                    "No external app links configured yet.",
+                    "URL (https://…)",
+                    "Icon",
+                    "Sort order",
+                    "Edit app link",
+                    "Delete app link",
+                    "Delete the app link \"{name}\"?",
+                ),
+            };
+            for app in &overview.apps {
+                let ic = app_icon_svg(&app.icon);
+                if app.kind == AppKind::Builtin {
+                    let name = match app.id.as_str() {
+                        "drive" => match lang { Lang::De => "Dateien", Lang::En => "Files" },
+                        "tasks" => match lang { Lang::De => "Aufgaben", Lang::En => "Tasks" },
+                        _ => app.name.as_str(),
+                    };
+                    let sub_suffix = if app.always_enabled {
+                        format!(" · {lbl_always}")
+                    } else {
+                        String::new()
+                    };
+                    builtin_cards.push_str(&format!(
+                        "<div class=\"admin-card\">\
+                           <div class=\"admin-card-head\"><span class=\"icon-tile\">{ic}</span>\
+                             <div class=\"user-text\"><div class=\"title\">{}</div><div class=\"user-sub\">{}{sub_suffix}</div></div>\
+                           </div>\
+                         </div>",
+                        html_escape(name),
+                        html_escape(&app.url),
+                    ));
+                } else {
+                    let aid = urlencoding::encode(&app.id);
+                    let name_esc = html_escape(&app.name);
+                    let url_esc = html_escape(&app.url);
+                    let icon_esc = html_escape(&app.icon);
+                    let ddesc = html_escape(&lbl_del_desc.replace("{name}", &app.name));
+                    external_cards.push_str(&format!(
+                        "<div class=\"admin-card\">\
+                           <div class=\"admin-card-head\"><span class=\"icon-tile\">{ic}</span>\
+                             <div class=\"user-text\"><div class=\"title\">{name_esc}</div><div class=\"user-sub\">{url_esc}</div></div>\
+                             <div class=\"menu-wrap\"><button type=\"button\" class=\"icon-btn\" onclick=\"toggleCtxMenu(event,this)\" aria-haspopup=\"true\" aria-label=\"{actions}\" title=\"{actions}\">{MORE_ICON_SVG}</button>\
+                               <div class=\"dropdown-menu ctx-menu\" role=\"menu\">\
+                                 <button type=\"button\" class=\"menu-item\" role=\"menuitem\" data-action=\"/admin/apps/{aid}/edit\" data-name=\"{name_esc}\" data-url=\"{url_esc}\" data-icon=\"{icon_esc}\" data-order=\"{order}\" onclick=\"adminEditApp(this)\">{EDIT_ICON_SVG}<span>{edit}</span></button>\
+                                 <div class=\"menu-sep\"></div>\
+                                 <button type=\"button\" class=\"menu-item danger\" role=\"menuitem\" data-action=\"/admin/apps/{aid}/delete\" data-title=\"{lbl_del_title}\" data-desc=\"{ddesc}\" data-btn=\"{del}\" onclick=\"adminConfirm(this)\">{DELETE_ICON_SVG}<span>{del}</span></button>\
+                               </div></div></div>\
+                         </div>",
+                        actions = a.actions,
+                        edit = a.edit,
+                        del = a.delete,
+                        order = app.sort_order,
+                    ));
+                }
+            }
+            let ext_section = if external_cards.is_empty() {
+                format!("<p class=\"hint\">{lbl_empty_ext}</p>")
+            } else {
+                format!("<div class=\"card-grid\">{external_cards}</div>")
+            };
+            let icon_options = "<option value=\"globe\">Globe</option>\
+                <option value=\"notes\">Notes</option>\
+                <option value=\"tasks\">Tasks</option>\
+                <option value=\"code\">Code</option>\
+                <option value=\"calendar\">Calendar</option>\
+                <option value=\"mail\">Mail</option>\
+                <option value=\"chat\">Chat</option>\
+                <option value=\"folder\">Folder</option>";
+            let create_modal = modal("m-app-new", false, lbl_new, "m-app-new-desc", "", &format!(
+                "<form method=\"post\" action=\"/admin/apps\">\
+                   <div class=\"field\"><label for=\"app-name\">Name</label><input type=\"text\" id=\"app-name\" name=\"name\" maxlength=\"80\" required/></div>\
+                   <div class=\"field\"><label for=\"app-url\">{lbl_url}</label><input type=\"url\" id=\"app-url\" name=\"url\" placeholder=\"https://\" required/></div>\
+                   <div class=\"field\"><label for=\"app-icon\">{lbl_icon}</label><select id=\"app-icon\" name=\"icon\">{icon_options}</select></div>\
+                   <div class=\"field\"><label for=\"app-order\">{lbl_order}</label><input type=\"number\" id=\"app-order\" name=\"sort_order\" value=\"100\"/></div>\
+                   {}\
+                 </form>",
+                modal_actions(a, a.save, false, "")
+            ));
+            let edit_modal = modal("m-app-edit", false, lbl_edit_title, "m-app-edit-desc", "", &format!(
+                "<form method=\"post\" id=\"f-app-edit\">\
+                   <div class=\"field\"><label for=\"ae-name\">Name</label><input type=\"text\" id=\"ae-name\" name=\"name\" maxlength=\"80\" required/></div>\
+                   <div class=\"field\"><label for=\"ae-url\">{lbl_url}</label><input type=\"url\" id=\"ae-url\" name=\"url\" required/></div>\
+                   <div class=\"field\"><label for=\"ae-icon\">{lbl_icon}</label><select id=\"ae-icon\" name=\"icon\">{icon_options}</select></div>\
+                   <div class=\"field\"><label for=\"ae-order\">{lbl_order}</label><input type=\"number\" id=\"ae-order\" name=\"sort_order\" value=\"100\"/></div>\
+                   {}\
+                 </form>",
+                modal_actions(a, a.save, false, "")
+            ));
+            format!(
+                "<h3 style=\"margin:.4rem 0 .6rem\">{lbl_builtin}</h3>\
+                 <div class=\"card-grid\">{builtin_cards}</div>\
+                 <div class=\"admin-toolbar\" style=\"margin-top:1.25rem\">\
+                   <h3 style=\"margin:0;flex:1\">{lbl_ext}</h3>\
+                   <button type=\"button\" class=\"btn-primary\" onclick=\"openModal('m-app-new')\">{PLUS_ICON_SVG}{lbl_new}</button>\
+                 </div>\
+                 {ext_section}{create_modal}{edit_modal}"
+            )
         }
         _ => {
             let mut rows = String::new();
@@ -2104,6 +2488,15 @@ function adminRenameGroup(btn){
   f.action=btn.dataset.action; f.elements['name'].value=btn.dataset.name;
   openModal('m-rename');
   setTimeout(function(){ f.elements['name'].select(); }, 40);
+}
+function adminEditApp(btn){
+  var d=btn.dataset, f=document.getElementById('f-app-edit');
+  f.action=d.action;
+  f.elements['name'].value=d.name || '';
+  f.elements['url'].value=d.url || '';
+  f.elements['icon'].value=d.icon || 'globe';
+  f.elements['sort_order'].value=d.order || '100';
+  openModal('m-app-edit');
 }
 function adminAddMember(btn){
   var members=(btn.closest('[data-members]').dataset.members||'').split(' ');
@@ -2399,6 +2792,11 @@ fn status_alert(lang: Lang, status: Option<&str>) -> String {
                 "group_deleted" => (true, a.st_group_deleted),
                 "member_added" => (true, a.st_member_added),
                 "member_removed" => (true, a.st_member_removed),
+                "app_created" => (true, if lang == Lang::De { "App-Link angelegt." } else { "App link created." }),
+                "app_updated" => (true, if lang == Lang::De { "App-Link aktualisiert." } else { "App link updated." }),
+                "app_deleted" => (true, if lang == Lang::De { "App-Link gelöscht." } else { "App link deleted." }),
+                "app_invalid_url" => (false, if lang == Lang::De { "Ungültige URL (nur http:// oder https:// erlaubt)." } else { "Invalid URL (only http:// or https:// allowed)." }),
+                "group_app_updated" => (true, if lang == Lang::De { "App-Freigabe für die Gruppe aktualisiert." } else { "Group app permission updated." }),
                 "admin_err" => (false, a.st_error),
                 _ => return String::new(),
             }
@@ -2990,6 +3388,7 @@ mod tests {
             role: "admin".to_string(),
             lang: "en".to_string(),
             has_avatar: false,
+            apps: vec![],
         };
         let entries = vec![
             DavEntry {
@@ -3029,6 +3428,7 @@ mod tests {
             role: "admin".to_string(),
             lang: "de".to_string(),
             has_avatar: false,
+            apps: vec![],
         };
         let spaces = vec![SpaceInfo {
             id: "sp-uuid-123".to_string(),
@@ -3065,6 +3465,7 @@ mod tests {
                 id: "g-uuid-1".to_string(),
                 name: "Baristas".to_string(),
                 members: vec!["u-uuid-1".to_string()],
+                disabled_apps: vec![],
                 created_at: 1,
             }],
         };
