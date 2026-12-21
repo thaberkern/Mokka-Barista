@@ -468,18 +468,44 @@ document.addEventListener('drop', function(e){
 });
 
 function collectDropped(dt){
-  var entries = Array.prototype.slice.call(dt.items || []).map(function(it){
-    return it.kind === 'file' && it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
-  }).filter(Boolean);
-  if (!entries.length) {
-    return Promise.resolve({ files: Array.prototype.map.call(dt.files || [], function(f){ return { file: f, rel: f.name }; }), dirs: [] });
+  // Snapshot dt.files synchronously during the drop event (Safari/WebKit clears DataTransfer afterwards
+  // and may return a webkitGetAsEntry() only for the first item when multiple files are dropped).
+  var rawFiles = Array.prototype.slice.call(dt.files || []);
+  var rawItems = Array.prototype.slice.call(dt.items || []);
+  var entries = [], syncFiles = [], hasDir = false;
+  rawItems.forEach(function(it){
+    if (it.kind !== 'file') return;
+    var en = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+    if (en && en.isDirectory) {
+      hasDir = true;
+      entries.push(en);
+    } else if (en) {
+      entries.push(en);
+    } else if (it.getAsFile) {
+      var f = it.getAsFile();
+      if (f) syncFiles.push(f);
+    }
+  });
+  if (!hasDir) {
+    var list = rawFiles.length >= syncFiles.length ? rawFiles : syncFiles;
+    if (list.length) {
+      return Promise.resolve({ files: list.map(function(f){ return { file: f, rel: f.name }; }), dirs: [] });
+    }
   }
   var out = { files: [], dirs: [] };
+  var seenTop = {};
   function walk(entry, prefix){
     if (entry.isFile) {
-      return new Promise(function(res){ entry.file(function(f){ out.files.push({ file: f, rel: prefix + f.name }); res(); }, function(){ res(); }); });
+      return new Promise(function(res){
+        entry.file(function(f){
+          if (!prefix) seenTop[f.name] = true;
+          out.files.push({ file: f, rel: prefix + f.name });
+          res();
+        }, function(){ res(); });
+      });
     }
     if (!entry.isDirectory) return Promise.resolve();
+    if (!prefix) seenTop[entry.name] = true;
     var rel = prefix + entry.name, reader = entry.createReader(), kids = [];
     out.dirs.push(rel);
     return new Promise(function(res){
@@ -491,7 +517,15 @@ function collectDropped(dt){
       })();
     });
   }
-  return Promise.all(entries.map(function(en){ return walk(en, ''); })).then(function(){ return out; });
+  return Promise.all(entries.map(function(en){ return walk(en, ''); })).then(function(){
+    syncFiles.concat(rawFiles).forEach(function(f){
+      if (f && f.name && !seenTop[f.name] && (f.size > 0 || f.type)) {
+        seenTop[f.name] = true;
+        out.files.push({ file: f, rel: f.name });
+      }
+    });
+    return out;
+  });
 }
 
 /* ---------- Uploads (TUS über crema) ---------- */

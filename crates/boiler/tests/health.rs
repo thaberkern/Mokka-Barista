@@ -290,6 +290,25 @@ async fn health_endpoint_aggregates_services_enforces_admin_and_runs_repairs() {
     let rebuilt: RebuildIndexResult = serde_json::from_slice(&body).unwrap();
     assert!(rebuilt.started);
 
+    // Changing the admin password in DB clears default_auth_pass even though config.auth_pass == "admin"
+    storage
+        .reset_user_password("admin", "new-strong-password-123")
+        .unwrap();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/admin/health")
+                .header(header::AUTHORIZATION, auth("admin", "new-strong-password-123"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report_after: SystemHealthReport = serde_json::from_slice(&body).unwrap();
+    assert!(!report_after.warnings.contains(&"default_auth_pass".to_string()));
+
     let _ = std::fs::remove_dir_all(dir);
 }
 

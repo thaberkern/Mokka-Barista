@@ -1447,7 +1447,7 @@ async fn admin_area_shows_overview_and_reports_action_status() {
     let html = get_html(&app, &cookie, "/admin?tab=health").await;
     assert!(html.contains("Systemzustand"));
     assert!(html.contains("/bad.pdf") && html.contains("ocr failed"));
-    assert!(html.contains("AUTH_PASS=admin"));
+    assert!(html.contains("Standard-Passwort (admin)"));
     assert!(html.contains("/admin/health/retry-index"));
     assert!(html.contains("/admin/health/cleanup-uploads"));
     assert!(html.contains("/admin/health/rebuild-index"));

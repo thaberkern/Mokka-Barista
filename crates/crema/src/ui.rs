@@ -2908,9 +2908,9 @@ fn render_health_tab(
         for w in &r.warnings {
             let text = match w.as_str() {
                 "default_auth_pass" => if de {
-                    "Standard-Admin-Passwort (AUTH_PASS=admin) ist noch aktiv – bitte in .env ändern."
+                    "Das Admin-Konto nutzt noch das Standard-Passwort (admin) – bitte im Profil oder in der Benutzerverwaltung ändern."
                 } else {
-                    "Default admin password (AUTH_PASS=admin) is still configured — please change it in .env."
+                    "The admin account still uses the default password (admin) — please change it in your profile or user management."
                 },
                 "default_auth_token" => if de {
                     "Standard-Service-Token (AUTH_TOKEN=dev-token) ist noch aktiv – bitte zufälliges Secret setzen."

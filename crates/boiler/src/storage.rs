@@ -2174,6 +2174,24 @@ impl Storage {
         })
     }
 
+    /// Returns `true` if an active admin account (`id = 'admin'` or `username = 'admin'`)
+    /// still has the default seed password `"admin"`.
+    pub fn has_default_admin_password(&self) -> bool {
+        let hashes: Vec<String> = {
+            let conn = self.conn.lock().unwrap();
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT password_hash FROM users WHERE role = 'admin' AND active = 1 AND (id = 'admin' OR username = 'admin')",
+            ) else {
+                return false;
+            };
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        };
+        hashes.iter().any(|h| verify_password("admin", h))
+    }
+
     pub fn builtin_apps() -> Vec<AppInfo> {
         vec![
             AppInfo {

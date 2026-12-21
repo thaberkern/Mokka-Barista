@@ -128,8 +128,15 @@ pub async fn get_health(
         services.push(svc);
     }
 
+    let default_admin_pw_store = state.storage.clone();
+    let has_default_admin_pw = tokio::task::spawn_blocking(move || {
+        default_admin_pw_store.has_default_admin_password()
+    })
+    .await
+    .unwrap_or(false);
+
     let mut warnings = Vec::new();
-    if state.config.auth_pass == "admin" {
+    if has_default_admin_pw {
         warnings.push("default_auth_pass".to_string());
     }
     if state.config.auth_token == "dev-token" {
