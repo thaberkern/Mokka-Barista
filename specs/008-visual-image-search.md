@@ -1,6 +1,6 @@
 # Spec 008: Optionale lokale Bildinhaltssuche (KI-Embeddings auf CPU)
 
-Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`) · Betroffen: `cupping`, `crema`, `compose.yaml`, neuer optionaler Service `vision`
+Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`) · Betroffen: `cupping`, `crema`, `compose.yaml`, `scripts/install.sh`, neuer optionaler Service `vision`
 
 ## 1. Ziel
 
@@ -29,6 +29,7 @@ Das KI-Modell läuft **vollständig lokal auf der Server-CPU**, ist bewusst auf 
 | F6 | **„Ähnliche Fotos“:** In der Bildvorschau (Lightbox) von `crema` erscheint bei aktiver visueller Suche ein Button **„Ähnliche Fotos“**, der optisch ähnliche Fotos über `GET /similar/{node_id}` anzeigt (ebenfalls gefiltert über `POST /api/access/filter`). |
 | F7 | **ETag- & Modell-Cache:** Ändert sich weder die `etag` eines Fotos noch die aktive `model_id`, wird bei einem Neustart von `boiler` oder `cupping` **kein** neues Embedding berechnet. |
 | F8 | **Sichtbarkeit im Admin-Bereich:** Der bestehende „Suchindex“-Kasten im Admin-Bereich zeigt an, ob die visuelle Suche aktiv ist, welches Modell läuft und wie viele Fotos bereits eingebettet sind. |
+| F9 | **Interaktive Auswahl im Installer (`scripts/install.sh`):** Bei interaktiver Installation fragt `scripts/install.sh` direkt, ob die lokale Bildinhaltssuche aktiviert werden soll, erkennt nach Möglichkeit CPU-Kerne und RAM des Servers und schlägt die verfügbaren Modelle samt konkreten Server-Minimalanforderungen vor. Im nicht-interaktiven Betrieb bleibt die Funktion standardmäßig deaktiviert. |
 
 ### Nicht-funktional
 
@@ -173,6 +174,32 @@ CREATE TABLE IF NOT EXISTS image_embeddings (
   - Der bestehende Suchindex-Kasten ergänzt eine Zeile „Bildinhalt-KI“ (Status Aktiv/Aus, Modellname, Anzahl eingebetteter Fotos).
 - Alle neuen Texte in `i18n.rs` (DE/EN) mit Harbor-Mint-Design-Tokens.
 
+### 5.5 Integration in den Installer (`scripts/install.sh`)
+
+Bei einer interaktiven Erstinstallation (`[[ -t 0 ]]` und noch keine `EXTRACT_VISUAL`-Einstellung in `.env`) fragt `scripts/install.sh` direkt nach dem Anlegen der `.env`, ob die optionale lokale Bildinhaltssuche aktiviert werden soll:
+
+1. **Automatische Hardware-Erkennung:** Der Installer liest verfügbare CPU-Kerne (`nproc` / `sysctl -n hw.ncpu`) und Gesamtspeicher (`/proc/meminfo` / `sysctl -n hw.memsize`) aus und zeigt die erkannten Server-Ressourcen an.
+2. **Aktivierungsfrage:** `Lokale Bildinhaltssuche (KI-Fotosuche auf CPU) aktivieren? [j/N]:` (Standard: **Nein**, sodass Minimal-Server unberührt bleiben).
+3. **Modell-Auswahl mit Minimalanforderungen** (nur wenn mit `j` bestätigt):
+
+| Auswahl | `VISION_MODEL` | Modell / Eigenschaften | Min. Server-RAM (gesamt) | RAM-Bedarf `vision` | Min. CPU | Speicherplatz (Modell) | Geschwindigkeit (CPU) |
+|---|---|---|---|---|---|---|---|
+| **1) Kompakt** *(Empfohlen)* | `small` | Multilinguales CLIP/SigLIP, **INT8-quantisiert** (DE & EN) | **4 GB** (für gesamten Stack) | ~500–700 MB | 2 Kerne (x86_64 / ARM64) | ~500 MB | ca. 0,3–1,0 s / Foto |
+| **2) Groß / Präzise** | `base` | Größeres multilinguales SigLIP/CLIP-Modell, höhere Detailerkennung (DE & EN) | **6–8 GB** (für gesamten Stack) | ~1,2–1,8 GB | 4 Kerne (x86_64 / ARM64) | ~1,5 GB | ca. 1,0–2,5 s / Foto |
+
+- **Automatische Empfehlung & Warnung:**
+  - Erkennt der Installer **< 4 GB RAM**, weist er explizit darauf hin, dass der Server unter den Minimalanforderungen für die Bildinhaltssuche liegt, und empfiehlt, die Funktion deaktiviert zu lassen.
+  - Bei **4–6 GB RAM** hebt der Installer Option `1) small` als empfohlen hervor; wählt der Betreiber dennoch `2) base`, erscheint eine kurze Warnung vor möglichem RAM-Engpass.
+  - Ab **8 GB RAM** und ≥ 4 Kernen weist der Installer darauf hin, dass beide Presets problemlos laufen.
+- **Konfiguration in `.env`:** Bei Aktivierung schreibt `scripts/install.sh` die drei Zeilen automatisch in `.env`:
+  ```env
+  COMPOSE_PROFILES=ai
+  EXTRACT_VISUAL=true
+  VISION_MODEL=small   # bzw. base
+  ```
+  Anschließend baut `scripts/install.sh` im Build-Schritt auch den `vision`-Container mit (`docker compose build vision`) und startet ihn per `docker compose up -d`.
+- **Nicht-interaktiver Betrieb:** Ist `stdin` kein Terminal (z. B. CI / automatisiertes Deployment), überspringt der Installer die Abfrage und lässt die Bildinhaltssuche deaktiviert (es sei denn, `COMPOSE_PROFILES=ai` / `EXTRACT_VISUAL=true` wurden bereits vorab in `.env` gesetzt).
+
 ## 6. Sicherheit und Datenschutz
 
 - **100 % lokal im Betrieb:** Nach dem einmaligen Download der ONNX-Modellgewichte in `vision_models` erfolgen keinerlei ausgehende Netzwerkanfragen; kein Foto und keine Suchanfrage verlässt den Server.
@@ -200,7 +227,7 @@ CREATE TABLE IF NOT EXISTS image_embeddings (
 
 1. **Optionaler `vision`-Container & Compose-Profil:** `services/vision/` (Dockerfile, ONNX-Runtime-Server `/healthz`, `/embed/image`, `/embed/text`, Presets `small`/`base`) + `profiles: ["ai"]` in `compose.yaml`.
 2. **`cupping`-Vektorspeicher & Hybrid-Suche:** `image_embeddings`-Tabelle (`f16`), `VectorStore`, 384-px-Abruf über `ristretto`, Worker-Integration, Hybrid-Suche (`scope=visual`/`all`), `GET /similar/{node_id}`, `/status`-Erweiterung und Tests.
-3. **`crema`-UI & Dokumentation:** Filter-Chip „Bildinhalt“, Fundstellen-Etikett, „Ähnliche Fotos“ in der Vorschau, Admin-Statuszeile, i18n (DE/EN), Tests sowie Operator-Doku (Spec 007) zur optionalen Aktivierung.
+3. **`crema`-UI, Installer & Dokumentation:** Filter-Chip „Bildinhalt“, Fundstellen-Etikett, „Ähnliche Fotos“ in der Vorschau, Admin-Statuszeile, i18n (DE/EN), interaktive Aktivierung & Modellauswahl mit Hardware-Check in `scripts/install.sh`, Tests sowie Operator-Doku (Spec 007) zur optionalen Aktivierung.
 
 ## 9. Getroffene Entscheidungen
 
@@ -210,3 +237,4 @@ CREATE TABLE IF NOT EXISTS image_embeddings (
 4. **Optionaler Betrieb:** Docker Compose **`profiles: ["ai"]`** (aktivierbar über `COMPOSE_PROFILES=ai` + `EXTRACT_VISUAL=true` in `.env`); standardmäßig weder geladen noch gestartet.
 5. **Ressourcen-Schutz:** 1 Worker, feste CPU-/RAM-Limits, vorherige Skalierung auf **384 px** über `ristretto`, kein separates Nacht-Zeitfenster.
 6. **UI-Integration:** **Hybrid-Suche** mit Filter-Chip „Bildinhalt“ (nur sichtbar, wenn KI aktiv) plus **„Ähnliche Fotos“** in der Bildvorschau.
+7. **Installer-Integration (`scripts/install.sh`):** Interaktive Abfrage bei der Erstinstallation (Standard: Aus) mit automatischer CPU-/RAM-Erkennung, Modell-Vorschlägen (`small` vs. `base`) samt Server-Minimalanforderungen und automatischem Eintrag in `.env`.
