@@ -18,8 +18,18 @@ Refine search results with the scope chips above the result list:
 - **Filename** — match file names only
 - **Content** — match extracted document/text bodies
 - **OCR / Photos** — match recognized image text and photo EXIF/location metadata
+- **Image content** *(optional AI)* — semantic visual search across photos when the optional local `vision` service is enabled
 
 Matching passages appear as highlighted snippets, and image hits display a preview thumbnail. Search results are always filtered to files you have read access to.
+
+## Optional Local Visual Image Search & Similar Photos
+
+When your server administrator enables the optional local AI service (`vision`), you can also:
+
+- **Search by visual content** in **German or English** (e.g. `dog in forest`, `Sonnenuntergang am Meer`, `bicycle`) — either combined with text results in **All** or exclusively via the **Image content** filter chip. Matches show the **Image content** badge.
+- **Find similar photos:** Open any photo in the lightbox preview and click **Similar photos** to find visually related images across your accessible folders and Spaces.
+
+All visual embeddings are computed 100% locally on the server CPU; no photo or search query ever leaves your server.
 
 ## Searching Inside Tasks & Notes
 

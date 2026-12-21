@@ -1,15 +1,19 @@
 # Security & Hardening
 
-## Credentials & Secrets
+## Credentials, Sessions & Brute-Force Protection
 
-- Replace all default values (`AUTH_PASS`, `AUTH_TOKEN`, `WOPI_SECRET`) before exposing the server to a network.
-- User passwords are stored using **Argon2id** hashes in SQLite.
-- `AUTH_USER` / `AUTH_PASS` seed the initial admin account; once active, manage day-to-day users through `/admin`.
+- Replace all default values (`AUTH_PASS`, `AUTH_TOKEN`, `WOPI_SECRET`, `IMAGOR_SECRET`) before exposing the server to a network.
+- User passwords are stored using **Argon2id** hashes in SQLite (verified on blocking worker threads so async request handling is never stalled).
+- `AUTH_USER` / `AUTH_PASS` only seed the initial admin account on first start — once changed in the Web UI, the old seed password is immediately rejected (no environment fallback).
+- **Server-side sessions:** Browser logins via `crema` issue 256-bit random session tokens (`mb_ses_…`) stored exclusively as **SHA-256 hashes** in SQLite (`30`-day TTL). Cookies are set with `HttpOnly; SameSite=Lax` and automatically include `Secure` behind HTTPS (`X-Forwarded-Proto: https` or `PUBLIC_BOILER_URL=https://…`). Logging out or changing/resetting a password revokes sessions server-side immediately.
+- **Login rate limiting:** `boiler` enforces a sliding-window limit of **10 failed login attempts per 5 minutes** per client IP + username, returning `429 Too Many Requests` with a `Retry-After` header.
 
-## Network Exposure
+## Network Exposure & Containers
 
 - Only `crema` (`3001`), `boiler` (`8080`), and `collabora` (`9980`) need to be reachable through your [Reverse Proxy](/operator/reverse-proxy).
-- Keep `ristretto`, `imagor`, and `cupping` strictly on the internal Docker Compose network (no host port bindings).
+- Keep `ristretto`, `imagor`, `cupping`, and the optional `vision` service strictly on the internal Docker Compose network (no host port bindings).
+- **Non-root containers:** All Mokka Barista services (`boiler`, `crema`, `ristretto`, `cupping`, `vision`) run as an unprivileged `mokka` user (`uid 1000`, `gid 1000`) inside the container, and all Compose services configure `restart: unless-stopped`.
+- **Global security headers:** `crema` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `X-Frame-Options: SAMEORIGIN` by default (plus CSP sandboxing on inline file downloads).
 
 ## Personal Access Tokens & MCP
 

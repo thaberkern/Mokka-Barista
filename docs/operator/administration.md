@@ -12,14 +12,48 @@ The top cards on `/admin` provide a live operational snapshot:
 - **Storage** used across all users
 - **Search Index Health** (queried live from `cupping`'s `GET /status` with a 2-second timeout so `/admin` stays responsive even if `cupping` is restarting): shows **indexed** document count, **queued** extraction jobs, **failed** jobs, and whether **OCR** is active (`on`/`off`).
 
+### System Health Tab (`/admin?tab=health`) & Server Console
+
+Mokka Barista provides a unified aggregated health report (`GET /api/admin/health`) available both in the **System Health** admin tab (`/admin?tab=health`) and on the server console:
+
+- **Overall status (`ok` / `degraded` / `down`)** with per-service latency, version, and uptime (`boiler`, `crema`, `cupping`, `ristretto`, `imagor`, `collabora`, plus `vision` when `EXTRACT_VISUAL=true`).
+- **Indexing & OCR (`cupping`):** indexed count, queue breakdown (`due` vs. retry `backoff`), failed count with recent error details, worker/DB stats, and active extractors.
+- **Visual Image Search (`vision`, when active):** model/preset, readiness, RSS memory usage, embedded/pending/failed photo counts, and text query counters.
+- **Storage & Uploads (`boiler`):** volume disk usage (`DATA_DIR` with warnings at 85% / 95%), SQLite DB sizes, file/folder/trash/share counts, and active vs. stale TUS uploads (> 24 h).
+- **Thumbnails & Events (`ristretto`):** persistent SQLite cache hits/misses, disk usage, `imagor` errors, and persistent internal event delivery failures.
+- **Operational Security Warnings:** detects active default secrets (`AUTH_TOKEN`, `WOPI_SECRET`) and checks against SQLite whether the `admin` account still uses the default seed password `"admin"`.
+
+#### Interactive Console Menu (`scripts/health.sh`) & CLI
+
+Run the interactive menu on the server:
+
+```bash
+./scripts/health.sh
+```
+
+Or invoke individual health and repair commands directly (exit codes: `0` = ok, `1` = degraded, `2` = down):
+
+```bash
+./scripts/health.sh status              # human-readable system health report
+./scripts/health.sh json                # machine-readable JSON for monitoring/cron
+./scripts/health.sh retry-index         # re-queue failed cupping indexing jobs
+./scripts/health.sh cleanup-uploads     # remove stale TUS uploads (> 24 h)
+./scripts/health.sh rebuild-index --yes # rebuild full-text search index
+./scripts/health.sh rebuild-visual --yes # recompute visual image embeddings
+./scripts/health.sh ai                  # open interactive AI config (scripts/ai.sh)
+```
+
+Under the hood, `scripts/health.sh` executes `docker compose exec boiler mokkabarista-boiler health` / `repair ...`.
+
 ### Service Health Endpoints
 
-All backend services expose lightweight health endpoints wired into `compose.yaml` Docker `healthcheck` directives:
+All backend services expose lightweight internal health/status endpoints wired into `compose.yaml`:
 
-- `boiler`: `GET http://boiler:8080/healthz` and `GET /status.php`
-- `crema`: `GET http://crema:3001/healthz`
-- `ristretto`: `GET http://ristretto:8081/healthz`
-- `cupping`: `GET http://cupping:8082/healthz` and `GET /status` (JSON queue & extractor status)
+- `boiler`: `GET /healthz`, `GET /status.php`, `GET /api/admin/health` (admin-only)
+- `crema`: `GET /healthz`
+- `ristretto`: `GET /healthz`, `GET /status` (persistent cache & `imagor` stats)
+- `cupping`: `GET /healthz`, `GET /status` (queue, extractors, recent failures, visual stats)
+- `vision` *(optional)*: `GET /healthz`, `GET /status` (model readiness, RSS, embedding counters)
 
 Run `./scripts/smoke_compose.sh` to verify all health checks and core workflows end to end.
 
