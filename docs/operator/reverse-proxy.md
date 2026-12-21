@@ -35,6 +35,56 @@ office.example.com {
 }
 ```
 
+## Traefik
+
+If you already run **Traefik v3** on Docker with a shared proxy network (e.g. `proxy`) and a Let's Encrypt `certresolver` (e.g. `letsencrypt`), add a `compose.override.yaml` next to `compose.yaml`. Traefik handles WebSockets for Collabora Online and streaming TUS/WebDAV uploads automatically:
+
+```yaml
+networks:
+  proxy:
+    external: true
+
+services:
+  crema:
+    networks:
+      - default
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.mokka-web.rule=Host(`cloud.example.com`)"
+      - "traefik.http.routers.mokka-web.entrypoints=websecure"
+      - "traefik.http.routers.mokka-web.tls.certresolver=letsencrypt"
+      - "traefik.http.services.mokka-web.loadbalancer.server.port=3001"
+
+  boiler:
+    networks:
+      - default
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.mokka-files.rule=Host(`files.example.com`)"
+      - "traefik.http.routers.mokka-files.entrypoints=websecure"
+      - "traefik.http.routers.mokka-files.tls.certresolver=letsencrypt"
+      - "traefik.http.services.mokka-files.loadbalancer.server.port=8080"
+      - "traefik.http.services.mokka-files.loadbalancer.responseforwarding.flushinterval=-1"
+
+  collabora:
+    networks:
+      - default
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.mokka-office.rule=Host(`office.example.com`)"
+      - "traefik.http.routers.mokka-office.entrypoints=websecure"
+      - "traefik.http.routers.mokka-office.tls.certresolver=letsencrypt"
+      - "traefik.http.services.mokka-office.loadbalancer.server.port=9980"
+```
+
+Start the stack as usual (`docker compose up -d` automatically merges `compose.override.yaml`). Make sure your Traefik entrypoint does not impose a restrictive `maxRequestBodyBytes` middleware on `boiler` or `crema`, so large TUS and WebDAV uploads succeed.
+
 ## Nginx
 
 For Nginx, disable request buffering and body size limits for large TUS/WebDAV uploads, and enable WebSocket upgrades for Collabora Online:

@@ -26,3 +26,18 @@
   --vp-button-brand-hover-bg: #5EF0C2;
   --vp-button-brand-text: #0B2545;
 }
+
+.VPHero .VPImage.image-src {
+  width: 180px;
+  height: 180px;
+  max-width: 240px;
+  max-height: 240px;
+  filter: drop-shadow(0 18px 36px rgba(11, 37, 69, 0.28));
+}
+
+@media (min-width: 960px) {
+  .VPHero .VPImage.image-src {
+    width: 240px;
+    height: 240px;
+  }
+}
