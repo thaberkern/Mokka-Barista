@@ -1,6 +1,6 @@
 # Spec 008: Optionale lokale Bildinhaltssuche (KI-Embeddings auf CPU)
 
-Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`) · Betroffen: `cupping`, `crema`, `compose.yaml`, `scripts/install.sh`, neuer optionaler Service `vision`
+Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`), Spec 009 (`specs/009-system-health.md`) · Betroffen: `core`, `boiler`, `cupping`, `crema`, `compose.yaml`, `scripts/install.sh`, `scripts/health.sh`, neues Skript `scripts/ai.sh`, neuer optionaler Service `vision`
 
 ## 1. Ziel
 
@@ -30,6 +30,8 @@ Das KI-Modell läuft **vollständig lokal auf der Server-CPU**, ist bewusst auf 
 | F7 | **ETag- & Modell-Cache:** Ändert sich weder die `etag` eines Fotos noch die aktive `model_id`, wird bei einem Neustart von `boiler` oder `cupping` **kein** neues Embedding berechnet. |
 | F8 | **Sichtbarkeit im Admin-Bereich:** Der bestehende „Suchindex“-Kasten im Admin-Bereich zeigt an, ob die visuelle Suche aktiv ist, welches Modell läuft und wie viele Fotos bereits eingebettet sind. |
 | F9 | **Interaktive Auswahl im Installer (`scripts/install.sh`):** Bei interaktiver Installation fragt `scripts/install.sh` direkt, ob die lokale Bildinhaltssuche aktiviert werden soll, erkennt nach Möglichkeit CPU-Kerne und RAM des Servers und schlägt die verfügbaren Modelle samt konkreten Server-Minimalanforderungen vor. Im nicht-interaktiven Betrieb bleibt die Funktion standardmäßig deaktiviert. |
+| F10 | **Health-Integration (CLI, `scripts/health.sh` & Admin-UI):** `vision` stellt einen detaillierten `GET /status`-Endpunkt bereit. `boiler` (`GET /api/admin/health`) bindet den Zustand von `vision` und die Embedding-Kennzahlen aus `cupping` bei aktiver KI ein — sichtbar in `/admin?tab=health`, im CLI (`mokkabarista-boiler health [--json]`) und in `scripts/health.sh` (inkl. Wartungsaktion zum Neuberechnen der Bild-Embeddings). |
+| F11 | **Nachträgliche Konfiguration (`scripts/ai.sh`):** Ein eigenes Skript `scripts/ai.sh` erlaubt auch zu jedem späteren Zeitpunkt das interaktive Aktivieren, Deaktivieren und Wechseln des KI-Modells (`small` ↔ `base`) inkl. Hardware-Check, `.env`-Pflege und Container-Steuerung. |
 
 ### Nicht-funktional
 
@@ -199,6 +201,67 @@ Bei einer interaktiven Erstinstallation (`[[ -t 0 ]]` und noch keine `EXTRACT_VI
   ```
   Anschließend baut `scripts/install.sh` im Build-Schritt auch den `vision`-Container mit (`docker compose build vision`) und startet ihn per `docker compose up -d`.
 - **Nicht-interaktiver Betrieb:** Ist `stdin` kein Terminal (z. B. CI / automatisiertes Deployment), überspringt der Installer die Abfrage und lässt die Bildinhaltssuche deaktiviert (es sei denn, `COMPOSE_PROFILES=ai` / `EXTRACT_VISUAL=true` wurden bereits vorab in `.env` gesetzt).
+- **Wiederverwendung:** `scripts/install.sh` delegiert die Hardware-Erkennung, Modell-Auswahl und `.env`-Aktualisierung direkt an das gemeinsame Konfigurationsskript `scripts/ai.sh` (Abschnitt 5.7).
+
+### 5.6 Health-Endpunkte, CLI, `scripts/health.sh` & Admin-UI (Spec-009-Integration)
+
+Analog zu Spec 009 (`specs/009-system-health.md`) wird die visuelle Bildsuche vollständig in das zentrale Health- & Wartungssystem integriert:
+
+- **Neuer Endpunkt `GET /status` in `vision` (`:8083`, nur intern im Compose-Netz):**
+  ```json
+  {
+    "ready": true,
+    "model": "siglip-multilingual-int8",
+    "preset": "small",
+    "dim": 768,
+    "uptime_secs": 3600,
+    "rss_bytes": 545259520,
+    "images_embedded": 412,
+    "text_queries": 29,
+    "errors": 0,
+    "last_error": null
+  }
+  ```
+- **Erweiterung von `GET /status` in `cupping`:**
+  - `extractors.visual: bool`, `visual_model: Option<String>`, `visual_indexed: u64`, `visual_pending: u64` (Bilder ohne aktuelles Embedding für die aktive `model_id`), `visual_failed: u64`.
+- **Erweiterung von `SystemHealthReport` (`crates/core/src/health.rs` & `boiler` `GET /api/admin/health`):**
+  - Ist `EXTRACT_VISUAL=false` (Standard), wird `vision` **nicht** abgefragt und beeinflusst den Gesamtstatus nicht (`OK`).
+  - Ist `EXTRACT_VISUAL=true`, fragt `boiler` parallel (Timeout 2 s) `vision /status` ab, nimmt `vision` in `services[]` auf und füllt ein optionales Feld `visual_search: Option<VisualSearchHealth>` (Modell/Preset, `ready`, `rss_bytes`, `visual_indexed`, `visual_pending`, `visual_failed`, `errors`, `last_error`).
+  - **Ampel-Regel:** Ist `vision` bei aktivierter KI nicht erreichbar oder `ready == false`, wechselt der Gesamtstatus auf **`degraded`** (nicht `down`, da Dateizugriff und klassische Volltextsuche weiterlaufen).
+- **Wartungsaktion „Bild-Embeddings neu berechnen“:**
+  - `cupping`: `POST /admin/rebuild-visual` (leert `image_embeddings` für die aktuelle/alle `model_id`s und stößt den Re-Scan der Bilddateien an, ohne den Tantivy-Textindex zu löschen).
+  - `boiler`: `POST /api/admin/health/rebuild-visual` (Admin-only, proxyt an `cupping` und emittiert alle Bild-Nodes erneut).
+  - **CLI (`mokkabarista-boiler`):**
+    - `mokkabarista-boiler health [--json]` zeigt bei aktiver KI den Service `vision` sowie eine eigene Sektion **„Visual Search (vision)“** (Modell, Status/Ready, RAM, eingebettete/offene/fehlgeschlagene Fotos).
+    - `mokkabarista-boiler repair rebuild-visual --yes` stößt die Neuberechnung der Bild-Embeddings an.
+- **Erweiterung von `scripts/health.sh`:**
+  - Im Menü und per Direktaufruf:
+    - Bestehender Punkt `1) Systemzustand anzeigen` zeigt die neue `Visual Search`-Sektion automatisch mit an.
+    - Neuer Menüpunkt `7) Bild-Embeddings neu berechnen` (`./scripts/health.sh rebuild-visual [--yes]`, mit Rückfrage `[j/N]`).
+    - Neuer Menüpunkt `8) KI-Bildsuche konfigurieren` (startet `./scripts/ai.sh`).
+- **Admin-UI in `crema` (`/admin?tab=health`):**
+  - `vision` erscheint in der Service-Kachel-Übersicht (nur wenn aktiv).
+  - Eigene Sektion **„Bildinhaltssuche (vision)“** mit Modell-Preset, Bereit-Status, RAM-Bedarf, Fortschritt (`eingebettet` / `ausstehend` / `fehlgeschlagen`) sowie Button **„Bild-Embeddings neu berechnen“** (mit Bestätigungsdialog).
+
+### 5.7 Nachträgliches Konfigurationsskript (`scripts/ai.sh`)
+
+Damit Betreiber die KI-Bildsuche jederzeit nach der Installation aktivieren, das Modell wechseln oder sie wieder vollständig deaktivieren können, wird ein eigenständiges, ausführbares Skript **`scripts/ai.sh`** bereitgestellt:
+
+- **Interaktiver Aufruf (`./scripts/ai.sh`):**
+  1. Liest aktuellen Status aus `.env` (`COMPOSE_PROFILES`, `EXTRACT_VISUAL`, `VISION_MODEL`) und prüft laufende Container (`docker compose ps vision`).
+  2. Zeigt erkannte Server-Hardware (CPU-Kerne & RAM) und den aktuellen KI-Status an.
+  3. Bietet ein einfaches Menü:
+     - `1) KI-Bildsuche aktivieren / Modell wählen (small oder base)` — zeigt die Vergleichstabelle mit Minimalanforderungen und Hardware-Empfehlung/Warnung.
+     - `2) KI-Bildsuche deaktivieren` — entfernt `ai` aus `COMPOSE_PROFILES`, setzt `EXTRACT_VISUAL=false`, stoppt und entfernt den `vision`-Container (`docker compose --profile ai stop vision && docker compose --profile ai rm -f vision`) und fragt optional, ob das Modell-Volume `vision_models` ebenfalls gelöscht werden soll (`[j/N]`, Standard: behalten für schnelles Wiederaktivieren).
+     - `3) Aktuellen Status & Hardware-Eignung anzeigen`
+     - `0) Beenden`
+  4. Aktualisiert `.env` sicher (erhält alle bestehenden Secrets und Variablen, ergänzt/ersetzt nur `COMPOSE_PROFILES`, `EXTRACT_VISUAL` und `VISION_MODEL` — inkl. sauberem Umgang mit ggf. bereits gesetzten anderen Compose-Profilen).
+  5. Führt bei Aktivierung oder Modellwechsel automatisch `docker compose build vision && docker compose up -d vision cupping boiler` aus. Beim Wechsel zwischen `small` und `base` fragt das Skript optional, ob bestehende Embeddings direkt neu berechnet werden sollen (`rebuild-visual`).
+- **Direktaufruf für Skripte/SSH:**
+  - `./scripts/ai.sh status`
+  - `./scripts/ai.sh enable [small|base]`
+  - `./scripts/ai.sh disable`
+  - `./scripts/ai.sh --from-installer` (kompakter Einmal-Dialog für `scripts/install.sh`).
 
 ## 6. Sicherheit und Datenschutz
 
@@ -223,11 +286,17 @@ Bei einer interaktiven Erstinstallation (`[[ -t 0 ]]` und noch keine `EXTRACT_VI
 - `docker compose config --quiet` validiert sowohl ohne Profil als auch mit `COMPOSE_PROFILES=ai`.
 - Mit `COMPOSE_PROFILES=ai`: `vision` startet gesund, `GET /healthz` meldet `ready: true`, ein hochgeladenes Testfoto wird eingebettet und per Suchbegriff gefunden.
 
+**`boiler` & `health.sh`:**
+- `GET /api/admin/health` ignoriert `vision` bei `EXTRACT_VISUAL=false` (Status bleibt `ok`) und meldet `degraded`, wenn `EXTRACT_VISUAL=true` und `vision` nicht erreichbar oder `ready: false` ist.
+- `POST /api/admin/health/rebuild-visual` prüft Admin-Rechte (`403` für Nicht-Admins) und proxyt an `cupping`.
+- `bash -n scripts/ai.sh scripts/health.sh scripts/install.sh` und Test von `./scripts/ai.sh status` / `.env`-Update mit bestehenden anderen Variablen.
+
 ## 8. Umsetzung in Schritten
 
-1. **Optionaler `vision`-Container & Compose-Profil:** `services/vision/` (Dockerfile, ONNX-Runtime-Server `/healthz`, `/embed/image`, `/embed/text`, Presets `small`/`base`) + `profiles: ["ai"]` in `compose.yaml`.
-2. **`cupping`-Vektorspeicher & Hybrid-Suche:** `image_embeddings`-Tabelle (`f16`), `VectorStore`, 384-px-Abruf über `ristretto`, Worker-Integration, Hybrid-Suche (`scope=visual`/`all`), `GET /similar/{node_id}`, `/status`-Erweiterung und Tests.
-3. **`crema`-UI, Installer & Dokumentation:** Filter-Chip „Bildinhalt“, Fundstellen-Etikett, „Ähnliche Fotos“ in der Vorschau, Admin-Statuszeile, i18n (DE/EN), interaktive Aktivierung & Modellauswahl mit Hardware-Check in `scripts/install.sh`, Tests sowie Operator-Doku (Spec 007) zur optionalen Aktivierung.
+1. **Optionaler `vision`-Container & Compose-Profil:** `services/vision/` (Dockerfile, ONNX-Runtime-Server `/healthz`, `/status`, `/embed/image`, `/embed/text`, Presets `small`/`base`) + `profiles: ["ai"]` in `compose.yaml`.
+2. **`cupping`-Vektorspeicher & Hybrid-Suche:** `image_embeddings`-Tabelle (`f16`), `VectorStore`, 384-px-Abruf über `ristretto`, Worker-Integration, Hybrid-Suche (`scope=visual`/`all`), `GET /similar/{node_id}`, `/status`-Erweiterung, `POST /admin/rebuild-visual` und Tests.
+3. **Health-Integration (`core`, `boiler`, `crema`, `scripts/health.sh`):** `VisualSearchHealth` in `core`, `vision`-Probe & `POST /api/admin/health/rebuild-visual` in `boiler`, CLI-Ausgabe + `repair rebuild-visual`, Sektion in `/admin?tab=health` sowie Menü-Erweiterung in `scripts/health.sh`.
+4. **`crema`-Such-UI, Skripte & Dokumentation:** Filter-Chip „Bildinhalt“, Fundstellen-Etikett, „Ähnliche Fotos“ in der Vorschau, i18n (DE/EN), `scripts/ai.sh` + Einbindung in `scripts/install.sh`, Tests sowie Operator-Doku (Spec 007).
 
 ## 9. Getroffene Entscheidungen
 
@@ -237,4 +306,5 @@ Bei einer interaktiven Erstinstallation (`[[ -t 0 ]]` und noch keine `EXTRACT_VI
 4. **Optionaler Betrieb:** Docker Compose **`profiles: ["ai"]`** (aktivierbar über `COMPOSE_PROFILES=ai` + `EXTRACT_VISUAL=true` in `.env`); standardmäßig weder geladen noch gestartet.
 5. **Ressourcen-Schutz:** 1 Worker, feste CPU-/RAM-Limits, vorherige Skalierung auf **384 px** über `ristretto`, kein separates Nacht-Zeitfenster.
 6. **UI-Integration:** **Hybrid-Suche** mit Filter-Chip „Bildinhalt“ (nur sichtbar, wenn KI aktiv) plus **„Ähnliche Fotos“** in der Bildvorschau.
-7. **Installer-Integration (`scripts/install.sh`):** Interaktive Abfrage bei der Erstinstallation (Standard: Aus) mit automatischer CPU-/RAM-Erkennung, Modell-Vorschlägen (`small` vs. `base`) samt Server-Minimalanforderungen und automatischem Eintrag in `.env`.
+7. **Installer & nachträgliche Konfiguration (`scripts/ai.sh` + `scripts/install.sh`):** Interaktive Aktivierung, Deaktivierung und Modellwahl (`small` vs. `base`) mit automatischer CPU-/RAM-Erkennung und Server-Minimalanforderungen — sowohl bei der Erstinstallation als auch jederzeit später über `scripts/ai.sh`.
+8. **Health-Integration (Spec 009):** `vision /status` wird bei aktiver KI in `GET /api/admin/health`, `mokkabarista-boiler health`, `scripts/health.sh` und `/admin?tab=health` angezeigt; ein ausgefallener `vision`-Container setzt den Status auf `degraded` (nicht `down`).
