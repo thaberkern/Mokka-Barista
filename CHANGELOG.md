@@ -13,6 +13,12 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.28.0] - 2026-12-21
+### Added
+- **core**: Modelle `PhotoStreamItem`, `PhotoStreamPage` und `PhotoTimelineBucket` für die Foto-Stream-Ansicht (`specs/006-photo-stream.md`).
+- **boiler**: Gecachte Bild-Metadaten auf `nodes` (`taken_at`, `media_width`, `media_height` inkl. Index `idx_nodes_media_time`, automatischer Befüllung beim Bild-Upload und Hintergrund-Backfill beim Start) sowie Endpunkte `GET /api/photos` (`path`, `recursive`, Keyset-`cursor`, `jump_month`, `other_files_count`, `subfolders`) und `GET /api/photos/timeline` mit strenger `check_node_access`- und Papierkorb-Filterung.
+- **crema**: Dritter Ansichts-Modus **Foto-Stream** (`data-view="stream"`) im Dateibrowser mit Pro-Ordner-Ansichtsspeicherung (`mokka_view_by_dir`), Justified-Layout im Original-Seitenverhältnis, 3 Dichte-Stufen (Kompakt/Mittel/Groß), Rekursiv-Toggle („Unterordner einbeziehen“), Sticky-Tagesüberschriften (DE/EN), Zeitleisten-Scrubber am rechten Rand, Infinite Scroll (`IntersectionObserver`), Unterordner-Leiste, Nicht-Medien-Hinweis sowie Proxy-Routen `/api/photos` und `/api/photos/timeline`.
+
 ## [0.27.0] - 2026-12-21
 ### Added
 - **core**: Domain-Modelle für die Notizen-App in `crates/core/src/notes.rs` (`NoteSharePerm`, `NoteFolder`, `NoteSummary`, `NoteDetail`, `NoteShare`, `NoteTagCount`, `NoteSmartCounts`, `NoteFoldersOverview`, `NoteAssetInfo`).

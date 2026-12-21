@@ -28,6 +28,21 @@ async fn main() {
     }
     let bind_addr = config.bind_addr.clone();
 
+    // One-time background backfill for image media metadata (taken_at, width, height)
+    let backfill_store = storage.clone();
+    tokio::spawn(async move {
+        loop {
+            let s = backfill_store.clone();
+            let done = tokio::task::spawn_blocking(move || s.backfill_media_meta_batch(50))
+                .await
+                .unwrap_or(0);
+            if done == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+
     // Purge trash items older than the retention period, now and every 6 h.
     let janitor = storage.clone();
     tokio::spawn(async move {

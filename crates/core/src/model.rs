@@ -280,6 +280,41 @@ pub struct ExtractedContent {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoStreamItem {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    pub etag: String,
+    /// "image" | "video"
+    pub kind: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Effective sort timestamp (Unix seconds): EXIF taken_at or fallback updated_at
+    pub timestamp: i64,
+    /// ISO day "YYYY-MM-DD" for day grouping
+    pub day_key: String,
+    pub is_favorite: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoStreamPage {
+    pub items: Vec<PhotoStreamItem>,
+    pub next_cursor: Option<String>,
+    pub total_media: u64,
+    pub other_files_count: u64,
+    pub subfolders: Vec<NodeMetadata>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoTimelineBucket {
+    pub year: i32,
+    pub month: u32,
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShareTargetKind {

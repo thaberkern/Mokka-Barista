@@ -480,6 +480,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/zip", post(api_zip))
         .route("/api/usage", get(api_usage))
         .route("/api/image-meta", get(api_image_meta))
+        .route("/api/photos", get(api_photos))
+        .route("/api/photos/timeline", get(api_photos_timeline))
         .route("/api/download", get(api_download))
         .route("/api/thumbnails/{node_id}", get(api_thumbnail))
         .route("/api/search", get(api_search))
@@ -3379,4 +3381,20 @@ async fn api_notes_proxy(
 ) -> Response {
     let path = format!("/api/notes/{rest}");
     forward_tasks_api(&state, &headers_map, method, &path, uri.query(), body).await
+}
+
+async fn api_photos(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    forward_tasks_api(&state, &headers_map, Method::GET, "/api/photos", uri.query(), Bytes::new()).await
+}
+
+async fn api_photos_timeline(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    forward_tasks_api(&state, &headers_map, Method::GET, "/api/photos/timeline", uri.query(), Bytes::new()).await
 }

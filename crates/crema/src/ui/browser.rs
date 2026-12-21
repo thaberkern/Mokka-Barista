@@ -367,7 +367,16 @@ pub(super) fn render_browser(
              <div class=\"view-seg\" role=\"group\" aria-label=\"View\">\
                <button type=\"button\" data-view=\"list\" title=\"{list}\" aria-label=\"{list}\">{LIST_ICON_SVG}</button>\
                <button type=\"button\" data-view=\"grid\" title=\"{grid}\" aria-label=\"{grid}\">{GRID_ICON_SVG}</button>\
+               <button type=\"button\" data-view=\"stream\" title=\"{stream_lbl}\" aria-label=\"{stream_lbl}\"><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"17\" height=\"17\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><polyline points=\"21 15 16 10 5 21\"/></svg></button>\
              </div>\
+           </div>\
+         </div>\
+         <div id=\"ps-controls\" class=\"ps-controls\" hidden>\
+           <label class=\"ps-rec-lbl\"><input type=\"checkbox\" id=\"ps-recursive\"/> <span>{rec_lbl}</span></label>\
+           <div class=\"view-seg\" role=\"group\" aria-label=\"Density\">\
+             <button type=\"button\" data-ps-density=\"compact\">{d_compact}</button>\
+             <button type=\"button\" data-ps-density=\"medium\">{d_medium}</button>\
+             <button type=\"button\" data-ps-density=\"large\">{d_large}</button>\
            </div>\
          </div>\
          <div class=\"bulk-top\" role=\"toolbar\" aria-label=\"{sel_label}\">\
@@ -386,6 +395,11 @@ pub(super) fn render_browser(
         asc = b("asc"),
         list = b("view_list"),
         grid = b("view_grid"),
+        stream_lbl = if lang == Lang::De { "Foto-Stream" } else { "Photo Stream" },
+        rec_lbl = if lang == Lang::De { "Unterordner einbeziehen" } else { "Include subfolders" },
+        d_compact = if lang == Lang::De { "Kompakt" } else { "Compact" },
+        d_medium = if lang == Lang::De { "Mittel" } else { "Medium" },
+        d_large = if lang == Lang::De { "Groß" } else { "Large" },
         sel_label = b("select"),
         clear = b("clear_selection"),
         zip = b("zip"),
@@ -568,6 +582,7 @@ pub(super) fn render_browser(
              <nav class=\"breadcrumbs crumbs\" aria-label=\"Breadcrumb\">{crumbs}</nav>\
              <div class=\"fb-bar\">{toolbar}</div>\
              {area}\
+             <div id=\"photo-stream\" class=\"ps-root\" hidden></div>\
            </div>\
            {details_panel}\
          </div>\

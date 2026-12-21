@@ -1149,6 +1149,88 @@ async fn notes_app_renders_three_column_layout_enforces_guard_and_pwa_manifest()
     assert_eq!(res.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn photo_stream_toolbar_button_and_proxy_routes_work() {
+    let boiler = Router::new()
+        .route(
+            "/api/me",
+            get(|| async {
+                axum::Json(json!({
+                    "user_id": "u-1",
+                    "username": "alice",
+                    "role": "user",
+                    "lang": "de",
+                    "apps": [
+                        {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true}
+                    ]
+                }))
+            }),
+        )
+        .route("/api/spaces", get(|| async { axum::Json(json!([])) }))
+        .route("/api/favorites", get(|| async { axum::Json(json!([])) }))
+        .route(
+            "/dav/",
+            axum::routing::any(|| async {
+                (
+                    StatusCode::MULTI_STATUS,
+                    r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+                )
+            }),
+        )
+        .route(
+            "/api/photos",
+            get(|| async {
+                axum::Json(json!({
+                    "items": [],
+                    "next_cursor": null,
+                    "total_media": 0,
+                    "other_files_count": 0,
+                    "subfolders": []
+                }))
+            }),
+        )
+        .route(
+            "/api/photos/timeline",
+            get(|| async { axum::Json(json!([{"year": 2026, "month": 7, "count": 5}])) }),
+        );
+
+    let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(b_listener, boiler).await.unwrap() });
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url: format!("http://{b_addr}"),
+            public_boiler_url: format!("http://{b_addr}"),
+            boiler_auth_token: String::new(),
+            ristretto_url: "http://127.0.0.1:9".to_string(),
+            cupping_url: "http://127.0.0.1:9".to_string(),
+        },
+        client: reqwest::Client::new(),
+    });
+
+    // Unauthenticated proxy calls return 401
+    let res = app.clone().oneshot(Request::get("/api/photos?path=/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app.clone().oneshot(Request::get("/api/photos/timeline?path=/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated toolbar contains Foto-Stream button and proxy forwards to boiler
+    let cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "alice:pw"));
+    let res = app.clone().oneshot(Request::get("/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("data-view=\"stream\""));
+    assert!(html.contains("Foto-Stream"));
+
+    let res = app.clone().oneshot(Request::get("/api/photos?path=/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app.clone().oneshot(Request::get("/api/photos/timeline?path=/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tl: serde_json::Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(tl[0]["count"], 5);
+}
+
 async fn post_form(app: &Router, cookie: &str, uri: &str, form: &str) -> axum::response::Response {
     app.clone()
         .oneshot(

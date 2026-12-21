@@ -1,6 +1,6 @@
 # Spec 006: Foto-Stream-Ansicht im Dateibrowser
 
-Status: Abgestimmt · Stand: 2026-12-21 · Betroffen: `core`, `boiler`, `crema`
+Status: Umgesetzt (v0.28.0) · Stand: 2026-12-21 · Betroffen: `core`, `boiler`, `crema`
 
 ## 1. Ziel
 

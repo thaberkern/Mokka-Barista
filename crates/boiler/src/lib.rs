@@ -7,6 +7,7 @@ pub mod image_meta;
 pub mod mcp;
 pub mod notes;
 pub mod ocs;
+pub mod photos;
 pub mod shares;
 pub mod storage;
 pub mod tasks;
@@ -131,6 +132,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/trash/{id}/restore", post(files::restore))
         .route("/api/zip", post(files::zip_download))
         .route("/api/image-meta", get(files::image_meta))
+        .route("/api/photos", get(photos::get_photos))
+        .route("/api/photos/timeline", get(photos::get_timeline))
         .route("/api/me/profile", patch(shares::update_my_profile))
         .route("/api/me/password", post(shares::change_my_password))
         .route(

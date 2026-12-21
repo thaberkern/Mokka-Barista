@@ -83,10 +83,36 @@ var FILTERS = {
   archive: function(k){ return k === 'archive'; },
   other: function(k){ return k === 'other'; }
 };
+function getSavedViewForDir(){
+  var map = {};
+  try { map = JSON.parse(localStorage.getItem('mokka_view_by_dir') || '{}'); } catch (_) {}
+  var dir = (C && C.path) || '/';
+  var v = map[dir] || localStorage.getItem('mokka_view_mode') || 'list';
+  return (v === 'grid' || v === 'stream') ? v : 'list';
+}
+function saveViewForDir(mode){
+  localStorage.setItem('mokka_view_mode', mode);
+  var map = {};
+  try { map = JSON.parse(localStorage.getItem('mokka_view_by_dir') || '{}'); } catch (_) {}
+  var dir = (C && C.path) || '/';
+  delete map[dir];
+  map[dir] = mode;
+  var keys = Object.keys(map);
+  while (keys.length > 200) { delete map[keys.shift()]; }
+  try { localStorage.setItem('mokka_view_by_dir', JSON.stringify(map)); } catch (_) {}
+}
 function applyView(){
-  var mode = localStorage.getItem('mokka_view_mode') === 'grid' ? 'grid' : 'list';
-  var w = wrap(); if (w) w.classList.toggle('grid', mode === 'grid');
+  var mode = getSavedViewForDir();
+  var w = wrap();
+  if (w) {
+    w.classList.toggle('grid', mode === 'grid');
+    w.hidden = (mode === 'stream');
+  }
+  var psRoot = $('#photo-stream'), psCtrl = $('#ps-controls');
+  if (psRoot) psRoot.hidden = (mode !== 'stream');
+  if (psCtrl) psCtrl.hidden = (mode !== 'stream');
   $$('[data-view]').forEach(function(b){ b.classList.toggle('active', b.dataset.view === mode); });
+  if (mode === 'stream') initPhotoStream();
 }
 function applySort(){
   var body = $('#file-area .f-body'); if (!body) return;
@@ -239,7 +265,7 @@ document.addEventListener('click', function(e){
   var up = t.closest('[data-upload]');
   if (up) { closeCtxMenus(); $(up.dataset.upload === 'folder' ? '#up-folder' : '#up-files').click(); return; }
   var v = t.closest('[data-view]');
-  if (v) { localStorage.setItem('mokka_view_mode', v.dataset.view); applyView(); return; }
+  if (v) { saveViewForDir(v.dataset.view); applyView(); return; }
   var th = t.closest('.th-sort');
   if (th) { var k = th.dataset.sort; setSort(k, sortState.key === k ? -sortState.dir : 1); return; }
   if (t.closest('#fb-dir')) { setSort(sortState.key, -sortState.dir); return; }
@@ -973,6 +999,239 @@ window.openDetails = function(r){
   }
   toggleDetails(true);
 };
+
+/* ---------- Photo Stream (Spec 006) ---------- */
+var psState = {
+  inited: false,
+  items: [],
+  subfolders: [],
+  otherFiles: 0,
+  nextCursor: null,
+  loading: false,
+  timeline: [],
+  density: localStorage.getItem('mokka_ps_density') || 'medium',
+  recursive: false
+};
+var PS_HEIGHTS = { compact: 140, medium: 200, large: 280 };
+var PS_THUMBS = { compact: 400, medium: 600, large: 800 };
+
+function psFormatDay(dayKey){
+  if (!dayKey) return '';
+  var now = new Date(), yest = new Date(Date.now() - 86400000);
+  function ymd(dt){ return dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0'); }
+  if (dayKey === ymd(now)) return C.lang === 'de' ? 'Heute' : 'Today';
+  if (dayKey === ymd(yest)) return C.lang === 'de' ? 'Gestern' : 'Yesterday';
+  var parts = dayKey.split('-');
+  if (parts.length === 3) {
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    return d.toLocaleDateString(C.lang || 'de', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+  return dayKey;
+}
+
+function psBrowseHref(path){
+  return '/browse/' + path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+}
+
+function psFetchPage(opts){
+  if (psState.loading) return;
+  psState.loading = true;
+  var reset = !!(opts && opts.reset);
+  var url = '/api/photos?path=' + encodeURIComponent((C && C.path) || '/') +
+    '&recursive=' + (psState.recursive ? '1' : '0') + '&limit=200';
+  if (opts && opts.cursor) url += '&cursor=' + encodeURIComponent(opts.cursor);
+  if (opts && opts.jumpMonth) url += '&jump_month=' + encodeURIComponent(opts.jumpMonth);
+  fetch(url, { credentials: 'same-origin' })
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(page){
+      psState.loading = false;
+      if (!page) return;
+      if (reset) {
+        psState.items = page.items || [];
+        psState.subfolders = page.subfolders || [];
+        psState.otherFiles = page.other_files_count || 0;
+      } else {
+        psState.items = psState.items.concat(page.items || []);
+      }
+      psState.nextCursor = page.next_cursor || null;
+      renderPhotoStream();
+    })
+    .catch(function(){ psState.loading = false; });
+}
+
+function psFetchTimeline(){
+  var url = '/api/photos/timeline?path=' + encodeURIComponent((C && C.path) || '/') +
+    '&recursive=' + (psState.recursive ? '1' : '0');
+  fetch(url, { credentials: 'same-origin' })
+    .then(function(r){ return r.ok ? r.json() : []; })
+    .then(function(buckets){
+      psState.timeline = buckets || [];
+      renderPsScrubber();
+    })
+    .catch(function(){});
+}
+
+function renderPsScrubber(){
+  var root = $('#photo-stream'); if (!root) return;
+  var old = root.querySelector('.ps-scrubber');
+  if (old) old.remove();
+  if (!psState.timeline || psState.timeline.length <= 1) return;
+  var nav = document.createElement('div');
+  nav.className = 'ps-scrubber';
+  var seenYear = {};
+  psState.timeline.forEach(function(b){
+    var ym = b.year + '-' + String(b.month).padStart(2, '0');
+    var lbl = seenYear[b.year] ? String(b.month).padStart(2, '0') : String(b.year);
+    seenYear[b.year] = true;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ps-scrub-btn';
+    btn.textContent = lbl;
+    btn.title = ym + ' (' + b.count + ')';
+    btn.onclick = function(){ psFetchPage({ reset: true, jumpMonth: ym }); };
+    nav.appendChild(btn);
+  });
+  root.appendChild(nav);
+}
+
+function psOpenItem(item){
+  var existing = document.querySelector('#file-area .f-row[data-id="' + item.id + '"]');
+  if (existing && typeof openPreview === 'function') {
+    openPreview(existing);
+    return;
+  }
+  window.location.href = '/preview/' + encodeURIComponent(item.id) + '?path=' + encodeURIComponent(item.path);
+}
+
+function renderPhotoStream(){
+  var root = $('#photo-stream'); if (!root || root.hidden) return;
+  var targetH = PS_HEIGHTS[psState.density] || 200;
+  var thumbW = PS_THUMBS[psState.density] || 600;
+  var containerW = Math.max(300, root.clientWidth - (window.innerWidth > 720 ? 52 : 0));
+  var gap = 4;
+
+  var html = '';
+  if (!psState.recursive && psState.subfolders.length) {
+    html += '<div class="ps-subfolders">' + psState.subfolders.map(function(sf){
+      return '<a class="ps-folder-chip" href="' + psBrowseHref(sf.path) + '">📁 ' + esc(sf.name) + '</a>';
+    }).join('') + '</div>';
+  }
+  if (psState.otherFiles > 0) {
+    var msg = C.lang === 'de'
+      ? psState.otherFiles + ' weitere Dateien in diesem Ordner'
+      : psState.otherFiles + ' other files in this folder';
+    var sw = C.lang === 'de' ? 'Zur Listenansicht wechseln' : 'Switch to list view';
+    html += '<div class="ps-info-bar"><span>' + esc(msg) + '</span>' +
+      '<button type="button" class="btn-outline btn-sm" onclick="document.querySelector(\'[data-view=list]\').click()">' + esc(sw) + '</button></div>';
+  }
+
+  if (!psState.items.length && !psState.loading) {
+    var emptyMsg = C.lang === 'de' ? 'Keine Fotos oder Videos in diesem Ordner.' : 'No photos or videos in this folder.';
+    html += '<div class="empty-state"><p>' + esc(emptyMsg) + '</p></div>';
+  } else {
+    var days = [], dayMap = {};
+    psState.items.forEach(function(it){
+      if (!dayMap[it.day_key]) { dayMap[it.day_key] = []; days.push(it.day_key); }
+      dayMap[it.day_key].push(it);
+    });
+    days.forEach(function(dk){
+      var list = dayMap[dk];
+      html += '<section class="ps-day"><h3 class="ps-day-head">' + esc(psFormatDay(dk)) + '</h3>';
+      var row = [], rowAspect = 0;
+      function flushRow(isLast){
+        if (!row.length) return;
+        var availW = containerW - gap * (row.length - 1);
+        var h = isLast ? Math.min(targetH, availW / Math.max(rowAspect, 0.1)) : (availW / rowAspect);
+        html += '<div class="ps-row">';
+        row.forEach(function(entry){
+          var it = entry.item;
+          var w = Math.max(40, Math.round(h * entry.ar));
+          var rh = Math.max(40, Math.round(h));
+          var mediaHtml = it.kind === 'video'
+            ? '<div class="ps-video-ph">▶</div><span class="ps-badge-video">▶ Video</span>'
+            : '<img loading="lazy" src="/api/thumbnails/' + encodeURIComponent(it.id) + '?path=' + encodeURIComponent(it.path) + '&etag=' + encodeURIComponent(it.etag) + '&w=' + thumbW + '&h=' + thumbW + '" alt="' + esc(it.name) + '"/>';
+          var favHtml = it.is_favorite ? '<span class="ps-tile-fav">★</span>' : '';
+          html += '<div class="ps-tile" data-ps-id="' + esc(it.id) + '" style="width:' + w + 'px;height:' + rh + 'px">' +
+            '<input type="checkbox" class="ps-tile-chk" onclick="event.stopPropagation();this.parentElement.classList.toggle(\'selected\',this.checked)"/>' +
+            favHtml + mediaHtml + '</div>';
+        });
+        html += '</div>';
+        row = []; rowAspect = 0;
+      }
+      list.forEach(function(it){
+        var ar = (it.width && it.height) ? (it.width / it.height) : (it.kind === 'video' ? 16 / 9 : 4 / 3);
+        ar = Math.max(0.4, Math.min(3.0, ar));
+        row.push({ item: it, ar: ar });
+        rowAspect += ar;
+        if (rowAspect * targetH + gap * (row.length - 1) >= containerW) {
+          flushRow(false);
+        }
+      });
+      flushRow(true);
+      html += '</section>';
+    });
+    if (psState.nextCursor) {
+      html += '<div id="ps-sentinel" class="ps-sentinel"></div>';
+    }
+  }
+  root.innerHTML = html;
+  renderPsScrubber();
+
+  root.querySelectorAll('.ps-tile').forEach(function(tile){
+    tile.addEventListener('click', function(){
+      var id = tile.dataset.psId;
+      var it = psState.items.find(function(x){ return x.id === id; });
+      if (it) psOpenItem(it);
+    });
+  });
+
+  var sent = $('#ps-sentinel');
+  if (sent && window.IntersectionObserver) {
+    var io = new IntersectionObserver(function(entries){
+      if (entries.some(function(e){ return e.isIntersecting; }) && psState.nextCursor) {
+        io.disconnect();
+        psFetchPage({ reset: false, cursor: psState.nextCursor });
+      }
+    }, { rootMargin: '400px' });
+    io.observe(sent);
+  }
+}
+
+function initPhotoStream(){
+  $$('[data-ps-density]').forEach(function(b){
+    b.classList.toggle('active', b.dataset.psDensity === psState.density);
+  });
+  if (!psState.inited) {
+    psState.inited = true;
+    var recChk = $('#ps-recursive');
+    if (recChk) {
+      recChk.addEventListener('change', function(){
+        psState.recursive = !!recChk.checked;
+        psFetchPage({ reset: true });
+        psFetchTimeline();
+      });
+    }
+    $$('[data-ps-density]').forEach(function(b){
+      b.addEventListener('click', function(){
+        psState.density = b.dataset.psDensity;
+        localStorage.setItem('mokka_ps_density', psState.density);
+        $$('[data-ps-density]').forEach(function(x){ x.classList.toggle('active', x.dataset.psDensity === psState.density); });
+        renderPhotoStream();
+      });
+    });
+    var root = $('#photo-stream');
+    if (root && window.ResizeObserver) {
+      var roTimer = null;
+      new ResizeObserver(function(){
+        if (root.hidden) return;
+        if (roTimer) clearTimeout(roTimer);
+        roTimer = setTimeout(renderPhotoStream, 120);
+      }).observe(root);
+    }
+  }
+  psFetchPage({ reset: true });
+  psFetchTimeline();
+}
 
 /* ---------- Start ---------- */
 var p = $('#details-panel');

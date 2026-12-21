@@ -331,6 +331,13 @@ impl Storage {
         let _ = conn.execute("ALTER TABLE users ADD COLUMN avatar_mime TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE tus_uploads ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'admin'", []);
+        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN taken_at INTEGER", []);
+        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN media_width INTEGER", []);
+        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN media_height INTEGER", []);
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_nodes_media_time ON nodes(kind, COALESCE(taken_at, updated_at) DESC, id DESC)",
+            [],
+        );
         conn.execute(
             "INSERT OR IGNORE INTO nodes (id, parent_id, owner_id, path, name, kind, size, content_type, etag, created_at, updated_at)
              VALUES (?1, NULL, 'admin', '/', '', 'directory', 0, 'httpd/unix-directory', '\"root\"', ?2, ?2)",
@@ -641,7 +648,7 @@ impl Storage {
         mtime_override: Option<i64>,
         owner_id: &str,
     ) -> Result<(NodeMetadata, bool), StorageError> {
-        self.put_file_inner(
+        let res = self.put_file_inner(
             raw_path,
             data.len() as u64,
             compute_etag(data),
@@ -649,7 +656,11 @@ impl Storage {
             mtime_override,
             owner_id,
             |dst| fs::write(dst, data),
-        )
+        )?;
+        if res.0.content_type.starts_with("image/") {
+            self.refresh_media_meta(&res.0.id);
+        }
+        Ok(res)
     }
 
     /// Stores a file whose content already sits in `src` (e.g. a finished
@@ -662,9 +673,60 @@ impl Storage {
         owner_id: &str,
     ) -> Result<(NodeMetadata, bool), StorageError> {
         let (size, etag) = compute_etag_file(src)?;
-        self.put_file_inner(raw_path, size, etag, content_type, None, owner_id, |dst| {
+        let res = self.put_file_inner(raw_path, size, etag, content_type, None, owner_id, |dst| {
             fs::rename(src, dst).or_else(|_| fs::copy(src, dst).map(|_| ()))
-        })
+        })?;
+        if res.0.content_type.starts_with("image/") {
+            self.refresh_media_meta(&res.0.id);
+        }
+        Ok(res)
+    }
+
+    /// Reads image header/EXIF (width, height, DateTimeOriginal) and caches it on `nodes`.
+    pub fn refresh_media_meta(&self, node_id: &str) {
+        let blob = self.blob_path(node_id);
+        let meta = crate::image_meta::read_image_meta(&blob);
+        let taken_at = meta.taken_at.as_deref().and_then(parse_iso_datetime_unix);
+        let w = meta.width.map(|v| v as i64);
+        let h = meta.height.map(|v| v as i64);
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE nodes SET taken_at = ?1, media_width = ?2, media_height = ?3 WHERE id = ?4",
+            params![taken_at, w, h, node_id],
+        );
+    }
+
+    /// Backfills `taken_at`, `media_width`, `media_height` for up to `limit` existing image nodes.
+    pub fn backfill_media_meta_batch(&self, limit: usize) -> usize {
+        let ids: Vec<String> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = match conn.prepare(
+                "SELECT id FROM nodes
+                 WHERE kind = 'file' AND content_type LIKE 'image/%' AND media_width IS NULL
+                 LIMIT ?1",
+            ) {
+                Ok(s) => s,
+                Err(_) => return 0,
+            };
+            stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))
+                .map(|it| it.filter_map(Result::ok).collect())
+                .unwrap_or_default()
+        };
+        let count = ids.len();
+        for id in ids {
+            let blob = self.blob_path(&id);
+            let meta = crate::image_meta::read_image_meta(&blob);
+            let taken_at = meta.taken_at.as_deref().and_then(parse_iso_datetime_unix);
+            // Store 0 if unreadable so we don't re-scan broken files forever
+            let w = meta.width.unwrap_or(0) as i64;
+            let h = meta.height.unwrap_or(0) as i64;
+            let conn = self.conn.lock().unwrap();
+            let _ = conn.execute(
+                "UPDATE nodes SET taken_at = ?1, media_width = ?2, media_height = ?3 WHERE id = ?4",
+                params![taken_at, w, h, id],
+            );
+        }
+        count
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2760,6 +2822,38 @@ impl Storage {
         validate_segment(upload_id)?;
         Ok(self.oc_uploads_dir.join(user).join(upload_id))
     }
+}
+
+/// Parses `"YYYY-MM-DD HH:MM:SS"` (or `"YYYY-MM-DD"`) into UTC Unix seconds.
+pub(crate) fn parse_iso_datetime_unix(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    let y: i64 = trimmed.get(0..4)?.parse().ok()?;
+    let m: i64 = trimmed.get(5..7)?.parse().ok()?;
+    let d: i64 = trimmed.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (hh, mm, ss): (i64, i64, i64) = if trimmed.len() >= 19 {
+        (
+            trimmed.get(11..13)?.parse().ok()?,
+            trimmed.get(14..16)?.parse().ok()?,
+            trimmed.get(17..19)?.parse().ok()?,
+        )
+    } else {
+        (0, 0, 0)
+    };
+    // Howard Hinnant days_from_civil
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
 fn hash_token_secret(secret: &str) -> String {
