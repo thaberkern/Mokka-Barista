@@ -306,5 +306,24 @@ async fn event_queue_cache_move_delete_status_and_rebuild_work() {
     assert_eq!(res.total, 1);
     assert_eq!(res.hits[0].node_id, "node-img");
 
+    // 8. GET /extracted/{node_id} returns cached extracted content or 404
+    let ext_res = app2
+        .clone()
+        .oneshot(Request::get("/extracted/node-img").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ext_res.status(), StatusCode::OK);
+    let ext_json: serde_json::Value =
+        serde_json::from_slice(&ext_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(ext_json["node_id"], "node-img");
+    assert!(ext_json["photo_text"].as_str().unwrap().contains("Canon"));
+
+    let missing_res = app2
+        .clone()
+        .oneshot(Request::get("/extracted/does-not-exist").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
+
     let _ = std::fs::remove_dir_all(dir);
 }

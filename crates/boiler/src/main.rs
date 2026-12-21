@@ -45,6 +45,12 @@ async fn main() {
                     println!("trash: purged {n} expired item(s)");
                 }
             }
+            let audit_days: u64 = std::env::var("MCP_AUDIT_RETENTION_DAYS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(90);
+            let store2 = janitor.clone();
+            let _ = tokio::task::spawn_blocking(move || store2.purge_old_mcp_audit(audit_days)).await;
         }
     });
 

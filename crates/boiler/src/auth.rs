@@ -35,7 +35,7 @@ pub async fn require_auth(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path == "/healthz" || path == "/status.php" || path.starts_with("/wopi/") {
+    if path == "/healthz" || path == "/status.php" || path.starts_with("/wopi/") || path == "/mcp" {
         return next.run(req).await;
     }
 

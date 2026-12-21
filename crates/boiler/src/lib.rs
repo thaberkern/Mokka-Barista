@@ -4,6 +4,7 @@ pub mod config;
 pub mod events;
 pub mod files;
 pub mod image_meta;
+pub mod mcp;
 pub mod ocs;
 pub mod shares;
 pub mod storage;
@@ -41,6 +42,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/graph/v1.0/me/drives", get(ocs::graph_me_drives))
         .route("/api/me", get(shares::get_me))
         .route("/api/apps", get(shares::list_my_apps))
+        .route(
+            "/mcp",
+            post(mcp::mcp_post)
+                .get(mcp::mcp_get)
+                .delete(mcp::mcp_delete)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route("/api/tokens", get(mcp::list_tokens).post(mcp::create_token))
+        .route("/api/tokens/{token_id}", delete(mcp::delete_token))
+        .route("/api/mcp/audit", get(mcp::list_my_audit))
+        .route("/api/admin/mcp/audit", get(mcp::list_admin_audit))
         .route("/api/tasks", get(tasks::list_tasks).post(tasks::create_task))
         .route("/api/tasks/tags", get(tasks::list_tags))
         .route(

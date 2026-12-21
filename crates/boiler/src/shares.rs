@@ -21,6 +21,7 @@ pub struct MeResponse {
     pub lang: String,
     pub has_avatar: bool,
     pub apps: Vec<mokkabarista_core::model::AppInfo>,
+    pub mcp_enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +81,10 @@ pub async fn get_me(
         .storage
         .effective_apps_for_user(&auth.user_id, auth.role)
         .unwrap_or_default();
+    let mcp_enabled = state
+        .storage
+        .user_has_mcp(&auth.user_id, auth.role)
+        .unwrap_or(false);
     Json(MeResponse {
         user_id: auth.user_id,
         username: auth.username,
@@ -88,6 +93,7 @@ pub async fn get_me(
         lang: auth.lang,
         has_avatar,
         apps,
+        mcp_enabled,
     })
 }
 

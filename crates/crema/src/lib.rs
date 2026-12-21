@@ -14,7 +14,10 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mokkabarista_core::{
     dav_path,
-    model::{AdminOverview, AppInfo, GroupInfo, NodeKind, NodeMetadata, ShareEntry, SpaceInfo, TrashEntry, UserAccount},
+    model::{
+        AdminOverview, AppInfo, CreatedApiToken, GroupInfo, McpAuditEntry, NodeKind, NodeMetadata,
+        ShareEntry, SpaceInfo, TokensListResponse, TrashEntry, UserAccount,
+    },
     tasks::{TaskItem, TaskListsOverview},
     wopi::WopiSessionResponse,
 };
@@ -48,6 +51,8 @@ pub struct MeInfo {
     pub has_avatar: bool,
     #[serde(default)]
     pub apps: Vec<AppInfo>,
+    #[serde(default)]
+    pub mcp_enabled: bool,
 }
 
 impl MeInfo {
@@ -420,6 +425,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/profile/avatar", post(profile_upload_avatar))
         .route("/profile/avatar/delete", post(profile_remove_avatar))
         .route("/settings", get(settings_page))
+        .route("/settings/tokens", post(settings_create_token))
+        .route("/settings/tokens/{token_id}/delete", post(settings_delete_token))
         .route("/api/avatar/{user_id}", get(api_avatar))
         .route("/admin", get(admin_page))
         .route("/admin/users", post(admin_create_user))
@@ -919,8 +926,122 @@ async fn settings_page(State(state): State<AppState>, headers_map: HeaderMap) ->
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
-    let spaces = fetch_spaces(&state, &auth_hdr).await;
-    Html(ui::render_settings_html(&me, &spaces, &state.config.public_boiler_url)).into_response()
+    render_settings_view(&state, &auth_hdr, &me, None).await
+}
+
+async fn render_settings_view(
+    state: &AppState,
+    auth_hdr: &str,
+    me: &MeInfo,
+    created_token: Option<&CreatedApiToken>,
+) -> Response {
+    let spaces = fetch_spaces(state, auth_hdr).await;
+    let base = boiler_base(state);
+    let (tokens_resp, audit) = if me.mcp_enabled {
+        let tr: TokensListResponse = match state
+            .client
+            .get(format!("{base}/api/tokens"))
+            .header(header::AUTHORIZATION, auth_hdr)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => TokensListResponse::default(),
+        };
+        let au: Vec<McpAuditEntry> = match state
+            .client
+            .get(format!("{base}/api/mcp/audit?limit=30"))
+            .header(header::AUTHORIZATION, auth_hdr)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        (tr, au)
+    } else {
+        (TokensListResponse::default(), Vec::new())
+    };
+    Html(ui::render_settings_html(
+        me,
+        &spaces,
+        &state.config.public_boiler_url,
+        &tokens_resp,
+        created_token,
+        &audit,
+    ))
+    .into_response()
+}
+
+async fn settings_create_token(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    body: String,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !me.mcp_enabled {
+        return (StatusCode::FORBIDDEN, "MCP disabled").into_response();
+    }
+    let mut name = String::new();
+    let mut expires_in_days: Option<u64> = None;
+    let mut scopes: Vec<String> = Vec::new();
+    for pair in body.split('&') {
+        if let Some((rk, rv)) = pair.split_once('=') {
+            let rk_s = rk.replace('+', " ");
+            let rv_s = rv.replace('+', " ");
+            let k = urlencoding::decode(&rk_s).unwrap_or_default().into_owned();
+            let v = urlencoding::decode(&rv_s).unwrap_or_default().into_owned();
+            match k.as_str() {
+                "name" => name = v,
+                "expires_in_days" => {
+                    if let Ok(d) = v.parse::<u64>() {
+                        if d > 0 {
+                            expires_in_days = Some(d);
+                        }
+                    }
+                }
+                "scope" => scopes.push(v),
+                _ => {}
+            }
+        }
+    }
+    let base = boiler_base(&state);
+    let resp = state
+        .client
+        .post(format!("{base}/api/tokens"))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .json(&serde_json::json!({
+            "name": name,
+            "scopes": scopes,
+            "expires_in_days": expires_in_days,
+        }))
+        .send()
+        .await;
+    let created = match resp {
+        Ok(r) if r.status().is_success() => r.json::<CreatedApiToken>().await.ok(),
+        _ => None,
+    };
+    render_settings_view(&state, &auth_hdr, &me, created.as_ref()).await
+}
+
+async fn settings_delete_token(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(token_id): Path<String>,
+) -> Response {
+    let Some((auth_hdr, _)) = require_session(&state, &headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let base = boiler_base(&state);
+    let _ = state
+        .client
+        .delete(format!("{base}/api/tokens/{}", urlencoding::encode(&token_id)))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await;
+    Redirect::to("/settings").into_response()
 }
 
 async fn action_create_space(
@@ -1670,13 +1791,30 @@ async fn admin_page(
         Some("groups") => "groups",
         Some("spaces") => "spaces",
         Some("apps") => "apps",
+        Some("mcp") => "mcp",
         _ => "users",
+    };
+    let mcp_audit: Vec<McpAuditEntry> = if tab == "mcp" {
+        let aurl = format!("{}/api/admin/mcp/audit?limit=100", state.config.boiler_url.trim_end_matches('/'));
+        match state
+            .client
+            .get(&aurl)
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
     Html(ui::render_admin_html(
         &me,
         &spaces,
         &overview,
         search_status.as_ref(),
+        &mcp_audit,
         tab,
         q.status.as_deref(),
     ))

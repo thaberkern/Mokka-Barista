@@ -16,6 +16,7 @@ imagesize = "0.13"
 kamadak-exif = "0.6"
 percent-encoding = "2"
 http = "1"
+http-body-util = "0.1"
 quick-xml = "0.37"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

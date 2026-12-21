@@ -9,9 +9,10 @@ use argon2::{
     password_hash::SaltString,
 };
 use mokkabarista_core::model::{
-    TrashEntry, AdminOverview, AdminSpaceSummary, AdminUserSummary, AppInfo, AppKind, SpaceMember,
-    GroupInfo, NodeKind, NodeMetadata, ShareEntry, SharePermission, ShareTargetKind, SpaceInfo,
-    TusUploadSession, UserAccount, UserRole, normalize_lang,
+    TrashEntry, AdminOverview, AdminSpaceSummary, AdminUserSummary, ApiTokenInfo, AppInfo, AppKind,
+    CreatedApiToken, McpAuditEntry, SpaceMember, GroupInfo, NodeKind, NodeMetadata, ShareEntry,
+    SharePermission, ShareTargetKind, SpaceInfo, TusUploadSession, UserAccount, UserRole,
+    normalize_lang,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -234,6 +235,32 @@ impl Storage {
             CREATE INDEX IF NOT EXISTS idx_tasks_list_done ON tasks(list_id, completed, due_date);
             CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id, completed);
             CREATE INDEX IF NOT EXISTS idx_task_tags_tag ON task_tags(tag);
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                scopes_json TEXT NOT NULL,
+                expires_at INTEGER,
+                last_used_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mcp_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                user_id TEXT NOT NULL,
+                token_id TEXT NOT NULL,
+                token_name TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                ok INTEGER NOT NULL,
+                error_summary TEXT,
+                duration_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+            CREATE INDEX IF NOT EXISTS idx_mcp_audit_user_time ON mcp_audit_log(user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_mcp_audit_time ON mcp_audit_log(created_at DESC);
             ",
         )?;
 
@@ -1690,6 +1717,7 @@ impl Storage {
                 params![id],
             )?;
             tx.execute("DELETE FROM task_lists WHERE owner_id = ?1", params![id])?;
+            tx.execute("DELETE FROM api_tokens WHERE user_id = ?1", params![id])?;
             tx.execute("UPDATE trash SET deleted_by = ?1 WHERE deleted_by = ?2", params![new_owner_id, id])?;
             tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
             tx.commit()?;
@@ -1971,12 +1999,14 @@ impl Storage {
         app_id: &str,
         enabled: bool,
     ) -> Result<(), StorageError> {
-        let all_apps = self.list_all_apps()?;
-        let Some(app) = all_apps.iter().find(|a| a.id == app_id) else {
-            return Err(StorageError::NotFound(app_id.to_string()));
-        };
-        if !enabled && app.always_enabled {
-            return Err(StorageError::InvalidPath("app_always_enabled".to_string()));
+        if app_id != "mcp" {
+            let all_apps = self.list_all_apps()?;
+            let Some(app) = all_apps.iter().find(|a| a.id == app_id) else {
+                return Err(StorageError::NotFound(app_id.to_string()));
+            };
+            if !enabled && app.always_enabled {
+                return Err(StorageError::InvalidPath("app_always_enabled".to_string()));
+            }
         }
         let conn = self.conn.lock().unwrap();
         let group_exists: Option<String> = conn
@@ -1991,6 +2021,262 @@ impl Storage {
             params![group_id, app_id, if enabled { 1i64 } else { 0i64 }],
         )?;
         Ok(())
+    }
+
+    pub fn user_has_mcp(&self, user_id: &str, role: UserRole) -> Result<bool, StorageError> {
+        if role == UserRole::Admin {
+            return Ok(true);
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT group_id FROM group_members WHERE user_id = ?1")?;
+        let groups: Vec<String> = stmt
+            .query_map(params![user_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if groups.is_empty() {
+            return Ok(true);
+        }
+        for gid in groups {
+            let disabled: Option<i64> = conn
+                .query_row(
+                    "SELECT enabled FROM group_app_overrides WHERE group_id = ?1 AND app_id = 'mcp'",
+                    params![gid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if disabled != Some(0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn create_api_token(
+        &self,
+        user_id: &str,
+        name: &str,
+        scopes: &[String],
+        expires_in_days: Option<u64>,
+    ) -> Result<CreatedApiToken, StorageError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() || clean_name.chars().count() > 80 {
+            return Err(StorageError::InvalidPath("invalid token name".to_string()));
+        }
+        let mut raw = [0u8; 32];
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        raw[..16].copy_from_slice(u1.as_bytes());
+        raw[16..].copy_from_slice(u2.as_bytes());
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw);
+        let secret = format!("mb_pat_{encoded}");
+        let prefix: String = secret.chars().take(12).collect();
+        let token_hash = hash_token_secret(&secret);
+        let now = now_unix();
+        let expires_at = expires_in_days
+            .filter(|&d| d > 0)
+            .map(|d| now + (d.min(3650) as i64) * 86_400);
+        let id = Uuid::new_v4().to_string();
+        let scopes_json = serde_json::to_string(scopes).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scopes_json, expires_at, last_used_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+            params![id, user_id, clean_name, prefix, token_hash, scopes_json, expires_at, now],
+        )?;
+        Ok(CreatedApiToken {
+            token: ApiTokenInfo {
+                id,
+                user_id: user_id.to_string(),
+                name: clean_name.to_string(),
+                prefix,
+                scopes: scopes.to_vec(),
+                expires_at,
+                last_used_at: None,
+                created_at: now,
+            },
+            secret,
+        })
+    }
+
+    pub fn list_api_tokens(&self, user_id: &str) -> Result<Vec<ApiTokenInfo>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, name, prefix, scopes_json, expires_at, last_used_at, created_at
+             FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                let sjson: String = r.get(4)?;
+                let scopes: Vec<String> = serde_json::from_str(&sjson).unwrap_or_default();
+                Ok(ApiTokenInfo {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    name: r.get(2)?,
+                    prefix: r.get(3)?,
+                    scopes,
+                    expires_at: r.get(5)?,
+                    last_used_at: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_api_token(&self, user_id: &str, token_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+            params![token_id, user_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(token_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn authenticate_pat(
+        &self,
+        raw_secret: &str,
+    ) -> Result<Option<(UserAccount, ApiTokenInfo)>, StorageError> {
+        if !raw_secret.starts_with("mb_pat_") {
+            return Ok(None);
+        }
+        let token_hash = hash_token_secret(raw_secret);
+        let now = now_unix();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(ApiTokenInfo, UserAccount)> = conn
+            .query_row(
+                "SELECT t.id, t.user_id, t.name, t.prefix, t.scopes_json, t.expires_at, t.last_used_at, t.created_at,
+                        u.id, u.username, u.display_name, u.email, u.role, u.active, u.lang, u.created_at
+                 FROM api_tokens t
+                 JOIN users u ON u.id = t.user_id
+                 WHERE t.token_hash = ?1",
+                params![token_hash],
+                |r| {
+                    let sjson: String = r.get(4)?;
+                    let scopes: Vec<String> = serde_json::from_str(&sjson).unwrap_or_default();
+                    let role_str: String = r.get(12)?;
+                    let role = if role_str == "admin" { UserRole::Admin } else { UserRole::User };
+                    Ok((
+                        ApiTokenInfo {
+                            id: r.get(0)?,
+                            user_id: r.get(1)?,
+                            name: r.get(2)?,
+                            prefix: r.get(3)?,
+                            scopes,
+                            expires_at: r.get(5)?,
+                            last_used_at: r.get(6)?,
+                            created_at: r.get(7)?,
+                        },
+                        UserAccount {
+                            id: r.get(8)?,
+                            username: r.get(9)?,
+                            display_name: r.get(10)?,
+                            email: r.get(11)?,
+                            role,
+                            active: r.get::<_, i64>(13)? != 0,
+                            lang: r.get(14)?,
+                            created_at: r.get(15)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((token, user)) = row else {
+            return Ok(None);
+        };
+        if !user.active {
+            return Ok(None);
+        }
+        if let Some(exp) = token.expires_at {
+            if exp <= now {
+                return Ok(None);
+            }
+        }
+        if token.last_used_at.map(|lu| now - lu >= 60).unwrap_or(true) {
+            let _ = conn.execute(
+                "UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2",
+                params![now, token.id],
+            );
+        }
+        Ok(Some((user, token)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_mcp_audit(
+        &self,
+        user_id: &str,
+        token_id: &str,
+        token_name: &str,
+        tool_name: &str,
+        target: &str,
+        ok: bool,
+        error_summary: Option<&str>,
+        duration_ms: u64,
+    ) {
+        let now = now_unix();
+        let clean_target: String = target.chars().take(200).collect();
+        let clean_err = error_summary.map(|e| e.chars().take(240).collect::<String>());
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO mcp_audit_log (created_at, user_id, token_id, token_name, tool_name, target, ok, error_summary, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                now,
+                user_id,
+                token_id,
+                token_name,
+                tool_name,
+                clean_target,
+                if ok { 1i64 } else { 0i64 },
+                clean_err,
+                duration_ms as i64,
+            ],
+        );
+    }
+
+    pub fn list_mcp_audit(
+        &self,
+        user_filter: Option<&str>,
+        tool_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<McpAuditEntry>, StorageError> {
+        let cap = limit.clamp(1, 500) as i64;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.created_at, a.user_id, COALESCE(u.username, a.user_id),
+                    a.token_name, a.tool_name, a.target, a.ok, a.error_summary, a.duration_ms
+             FROM mcp_audit_log a
+             LEFT JOIN users u ON u.id = a.user_id
+             WHERE (?1 IS NULL OR a.user_id = ?1)
+               AND (?2 IS NULL OR a.tool_name = ?2)
+             ORDER BY a.created_at DESC, a.id DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![user_filter, tool_filter, cap], |r| {
+                Ok(McpAuditEntry {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    user_id: r.get(2)?,
+                    username: r.get(3)?,
+                    token_name: r.get(4)?,
+                    tool_name: r.get(5)?,
+                    target: r.get(6)?,
+                    ok: r.get::<_, i64>(7)? != 0,
+                    error_summary: r.get(8)?,
+                    duration_ms: r.get::<_, i64>(9)?.max(0) as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn purge_old_mcp_audit(&self, retention_days: u64) -> usize {
+        let cutoff = now_unix() - (retention_days as i64) * 86_400;
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM mcp_audit_log WHERE created_at < ?1", params![cutoff])
+            .unwrap_or(0)
     }
 
     pub fn effective_apps_for_user(
@@ -2380,6 +2666,13 @@ impl Storage {
         validate_segment(upload_id)?;
         Ok(self.oc_uploads_dir.join(user).join(upload_id))
     }
+}
+
+fn hash_token_secret(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(secret.as_bytes());
+    hex::encode(h.finalize())
 }
 
 fn validate_segment(seg: &str) -> Result<(), StorageError> {

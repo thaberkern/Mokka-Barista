@@ -232,6 +232,54 @@ pub struct GroupInfo {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiTokenInfo {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Option<i64>,
+    pub last_used_at: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedApiToken {
+    pub token: ApiTokenInfo,
+    pub secret: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokensListResponse {
+    pub tokens: Vec<ApiTokenInfo>,
+    pub available_scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAuditEntry {
+    pub id: i64,
+    pub created_at: i64,
+    pub user_id: String,
+    pub username: String,
+    pub token_name: String,
+    pub tool_name: String,
+    pub target: String,
+    pub ok: bool,
+    pub error_summary: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractedContent {
+    pub node_id: String,
+    pub etag: String,
+    pub body: String,
+    pub ocr_text: String,
+    pub photo_text: String,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShareTargetKind {

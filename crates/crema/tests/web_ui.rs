@@ -875,6 +875,155 @@ async fn tasks_app_renders_sidebar_enforces_app_guard_and_pwa_manifest() {
     assert_eq!(manifest["scope"], "/");
 }
 
+#[tokio::test]
+async fn mcp_settings_and_admin_audit_render_correctly() {
+    let boiler = Router::new()
+        .route(
+            "/api/me",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let mcp_on = !auth.contains("bm9tY3A6");
+                axum::Json(json!({
+                    "user_id": "admin",
+                    "username": "admin",
+                    "role": "admin",
+                    "lang": "de",
+                    "mcp_enabled": mcp_on,
+                    "apps": [
+                        {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true}
+                    ]
+                }))
+            }),
+        )
+        .route("/api/spaces", get(|| async { axum::Json(json!([])) }))
+        .route(
+            "/api/tokens",
+            get(|| async {
+                axum::Json(json!({
+                    "tokens": [
+                        {"id": "t-1", "user_id": "admin", "name": "OpenCode", "prefix": "mb_pat_12345", "scopes": ["drive:read"], "expires_at": null, "last_used_at": null, "created_at": 1}
+                    ],
+                    "available_scopes": ["drive:read", "drive:write", "tasks:read", "tasks:write"]
+                }))
+            })
+            .post(|| async {
+                (
+                    StatusCode::CREATED,
+                    axum::Json(json!({
+                        "token": {"id": "t-2", "user_id": "admin", "name": "NewAgent", "prefix": "mb_pat_abcde", "scopes": ["drive:read"], "expires_at": null, "last_used_at": null, "created_at": 2},
+                        "secret": "mb_pat_abcdef1234567890"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/mcp/audit",
+            get(|| async {
+                axum::Json(json!([
+                    {"id": 1, "created_at": 100, "user_id": "admin", "username": "admin", "token_name": "OpenCode", "tool_name": "drive_list", "target": "/", "ok": true, "error_summary": null, "duration_ms": 5}
+                ]))
+            }),
+        )
+        .route(
+            "/api/admin/overview",
+            get(|| async {
+                axum::Json(json!({
+                    "users": [],
+                    "groups": [{"id": "g-1", "name": "Devs", "members": [], "disabled_apps": [], "created_at": 1}],
+                    "spaces": [],
+                    "apps": []
+                }))
+            }),
+        )
+        .route(
+            "/api/admin/mcp/audit",
+            get(|| async {
+                axum::Json(json!([
+                    {"id": 1, "created_at": 100, "user_id": "admin", "username": "admin", "token_name": "OpenCode", "tool_name": "drive_search", "target": "invoice", "ok": true, "error_summary": null, "duration_ms": 12}
+                ]))
+            }),
+        );
+
+    let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(b_listener, boiler).await.unwrap() });
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url: format!("http://{b_addr}"),
+            public_boiler_url: "https://files.example.org".to_string(),
+            boiler_auth_token: String::new(),
+            ristretto_url: "http://127.0.0.1:9".to_string(),
+            cupping_url: "http://127.0.0.1:9".to_string(),
+        },
+        client: reqwest::Client::new(),
+    });
+
+    // Settings with MCP enabled
+    let ok_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "admin:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/settings").header(header::COOKIE, &ok_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("MCP &amp; API-Tokens") || html.contains("MCP & API-Tokens"));
+    assert!(html.contains("https://files.example.org/mcp"));
+    assert!(html.contains("drive_list"));
+
+    // Creating a token shows the one-time secret and MCP JSON snippet
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/settings/tokens")
+                .header(header::COOKIE, &ok_cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("name=NewAgent&expires_in_days=90&scope=drive%3Aread"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let created_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(created_html.contains("mb_pat_abcdef1234567890"));
+    assert!(created_html.contains("mcpServers"));
+
+    // Settings with MCP disabled hides the section
+    let nomcp_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "nomcp:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/settings").header(header::COOKIE, &nomcp_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let nomcp_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!nomcp_html.contains("MCP Endpoint"));
+
+    // Admin Groups tab has MCP toggle & Admin MCP-Audit tab shows global audit log
+    let res = app
+        .clone()
+        .oneshot(Request::get("/admin?tab=groups").header(header::COOKIE, &ok_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let grp_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(grp_html.contains("/admin/groups/g-1/apps/mcp"));
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/admin?tab=mcp").header(header::COOKIE, &ok_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let audit_html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(audit_html.contains("drive_search"));
+    assert!(audit_html.contains("invoice"));
+}
+
 async fn post_form(app: &Router, cookie: &str, uri: &str, form: &str) -> axum::response::Response {
     app.clone()
         .oneshot(

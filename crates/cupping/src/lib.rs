@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use mokkabarista_core::events::JobEvent;
+use mokkabarista_core::{events::JobEvent, model::ExtractedContent};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -99,6 +99,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/status", get(status))
         .route("/events", post(handle_event))
         .route("/search", get(search))
+        .route("/extracted/{node_id}", get(get_extracted))
         .route("/index", post(manual_index))
         .with_state(state)
 }
@@ -122,6 +123,25 @@ async fn status(State(state): State<AppState>) -> Response {
         })
         .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("status error: {e}")).into_response(),
+    }
+}
+
+async fn get_extracted(
+    State(state): State<AppState>,
+    Path(node_id): Path<String>,
+) -> Response {
+    match state.jobs.get_extracted(&node_id) {
+        Ok(Some(row)) => Json(ExtractedContent {
+            node_id: row.node_id,
+            etag: row.etag,
+            body: row.body,
+            ocr_text: row.ocr_text,
+            photo_text: row.photo_text,
+            error: row.error,
+        })
+        .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "not extracted").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")).into_response(),
     }
 }
 

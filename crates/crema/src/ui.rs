@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
 use mokkabarista_core::{
-    model::{AdminOverview, AdminUserSummary, AppInfo, AppKind, ShareEntry, ShareTargetKind, SpaceInfo, UserAccount},
+    model::{
+        AdminOverview, AdminUserSummary, AppInfo, AppKind, CreatedApiToken, McpAuditEntry,
+        ShareEntry, ShareTargetKind, SpaceInfo, TokensListResponse, UserAccount,
+    },
     tasks::{TaskItem, TaskListsOverview},
     wopi::{WopiSessionResponse, is_supported_office_file},
 };
@@ -1887,6 +1890,7 @@ pub fn render_admin_html(
     spaces: &[SpaceInfo],
     overview: &AdminOverview,
     search_status: Option<&SearchIndexStatus>,
+    mcp_audit: &[McpAuditEntry],
     tab: &str,
     status: Option<&str>,
 ) -> String {
@@ -1946,11 +1950,12 @@ pub fn render_admin_html(
         format!("<a class=\"{cls}\" href=\"/admin?tab={key}\"{cur}>{label}<span class=\"count\">{count}</span></a>")
     };
     let tabs = format!(
-        "<nav class=\"tabs\">{}{}{}{}</nav>",
+        "<nav class=\"tabs\">{}{}{}{}{}</nav>",
         tab_link("users", a.tab_users, users.len()),
         tab_link("groups", a.tab_groups, overview.groups.len()),
         tab_link("spaces", a.tab_spaces, overview.spaces.len()),
         tab_link("apps", "Apps", overview.apps.len()),
+        tab_link("mcp", "MCP-Audit", mcp_audit.len()),
     );
 
     let content = match tab {
@@ -2027,6 +2032,29 @@ pub fn render_admin_html(
                         ));
                     }
                 }
+                // MCP capability toggle for this group (Opt-out, same mechanism as Spec 002)
+                let mcp_enabled = !g.disabled_apps.iter().any(|d| d == "mcp");
+                let mcp_next = if mcp_enabled { "false" } else { "true" };
+                let mcp_label = match lang {
+                    Lang::De => "MCP-Zugang (AI Agents)",
+                    Lang::En => "MCP access (AI Agents)",
+                };
+                let mcp_btn = match (lang, mcp_enabled) {
+                    (Lang::De, true) => "Aktiv",
+                    (Lang::De, false) => "Deaktiviert",
+                    (Lang::En, true) => "Active",
+                    (Lang::En, false) => "Disabled",
+                };
+                let mcp_cls = if mcp_enabled { "btn-outline btn-sm" } else { "btn-sm" };
+                app_rows.push_str(&format!(
+                    "<div class=\"group-app-row\">\
+                       <span class=\"group-app-label\">{CODE_ICON_SVG}<span>{mcp_label}</span></span>\
+                       <form method=\"post\" action=\"/admin/groups/{gid}/apps/mcp\">\
+                         <input type=\"hidden\" name=\"enabled\" value=\"{mcp_next}\"/>\
+                         <button type=\"submit\" class=\"{mcp_cls}\">{mcp_btn}</button>\
+                       </form>\
+                     </div>"
+                ));
                 let group_apps_html = if app_rows.is_empty() {
                     String::new()
                 } else {
@@ -2268,6 +2296,42 @@ pub fn render_admin_html(
                  </div>\
                  {ext_section}{create_modal}{edit_modal}"
             )
+        }
+        "mcp" => {
+            let (h_time, h_user, h_tok, h_tool, h_target, h_status, h_dur, l_empty) = match lang {
+                Lang::De => ("Zeit", "Benutzer", "Token", "Tool", "Ziel", "Ergebnis", "Dauer", "Noch keine MCP-Aufrufe protokolliert."),
+                Lang::En => ("Time", "User", "Token", "Tool", "Target", "Result", "Duration", "No MCP tool calls logged yet."),
+            };
+            if mcp_audit.is_empty() {
+                format!("<p class=\"hint\">{l_empty}</p>")
+            } else {
+                let mut rows = String::new();
+                for e in mcp_audit {
+                    let st = if e.ok {
+                        "<span class=\"chip\">OK</span>".to_string()
+                    } else {
+                        format!(
+                            "<span class=\"chip\" style=\"color:var(--neg,#dc2626)\">ERR: {}</span>",
+                            html_escape(e.error_summary.as_deref().unwrap_or("error"))
+                        )
+                    };
+                    rows.push_str(&format!(
+                        "<tr><td>{}</td><td>@{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{st}</td><td>{} ms</td></tr>",
+                        format_mtime(e.created_at, lang),
+                        html_escape(&e.username),
+                        html_escape(&e.token_name),
+                        html_escape(&e.tool_name),
+                        html_escape(&e.target),
+                        e.duration_ms
+                    ));
+                }
+                format!(
+                    "<div class=\"table-wrap\"><table class=\"admin-table\">\
+                       <thead><tr><th>{h_time}</th><th>{h_user}</th><th>{h_tok}</th><th>{h_tool}</th><th>{h_target}</th><th>{h_status}</th><th>{h_dur}</th></tr></thead>\
+                       <tbody>{rows}</tbody>\
+                     </table></div>"
+                )
+            }
         }
         _ => {
             let mut rows = String::new();
@@ -2979,7 +3043,14 @@ pub fn render_profile_html(me: &MeInfo, spaces: &[SpaceInfo], status: Option<&st
     shell_page(txt.profile_title, Some(me), spaces, lang, "profile", &body)
 }
 
-pub fn render_settings_html(me: &MeInfo, spaces: &[SpaceInfo], public_boiler_url: &str) -> String {
+pub fn render_settings_html(
+    me: &MeInfo,
+    spaces: &[SpaceInfo],
+    public_boiler_url: &str,
+    tokens_resp: &TokensListResponse,
+    created_token: Option<&CreatedApiToken>,
+    mcp_audit: &[McpAuditEntry],
+) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
 
@@ -3116,10 +3187,179 @@ markChoices('data-theme-choice', localStorage.getItem('mokka_theme_pref') || 'au
 markChoices('data-view-choice', localStorage.getItem('mokka_view_mode') || 'list');
 </script>"#;
 
+    let mcp_section = if me.mcp_enabled {
+        let mcp_url = format!("{}/mcp", server.trim_end_matches('/'));
+        let (
+            lbl_title,
+            lbl_desc,
+            lbl_new,
+            lbl_name,
+            lbl_exp,
+            lbl_scopes,
+            lbl_create,
+            lbl_revoke,
+            lbl_once,
+            lbl_snippet,
+            lbl_audit,
+            lbl_no_tok,
+            lbl_no_audit,
+        ) = match lang {
+            Lang::De => (
+                "MCP & API-Tokens",
+                "Erstelle Personal Access Tokens (PAT) für AI Agents (OpenCode, Claude, Cursor) mit feingranularen App-Scopes.",
+                "Neues Token erstellen",
+                "Token-Name (z. B. OpenCode Laptop)",
+                "Ablaufdatum",
+                "Berechtigungen (Scopes)",
+                "Token erstellen",
+                "Widerrufen",
+                "Dieses Token wird nur ein einziges Mal angezeigt – jetzt kopieren:",
+                "MCP-Client-Konfiguration (JSON):",
+                "Letzte MCP-Aktivitäten",
+                "Noch keine API-Tokens angelegt.",
+                "Noch keine MCP-Aufrufe protokolliert.",
+            ),
+            Lang::En => (
+                "MCP & API Tokens",
+                "Create Personal Access Tokens (PAT) for AI Agents (OpenCode, Claude, Cursor) with fine-grained app scopes.",
+                "Create new token",
+                "Token name (e.g. OpenCode Laptop)",
+                "Expiration",
+                "Permissions (Scopes)",
+                "Create token",
+                "Revoke",
+                "This token is shown only once — copy it now:",
+                "MCP client configuration (JSON):",
+                "Recent MCP activity",
+                "No API tokens created yet.",
+                "No MCP tool calls logged yet.",
+            ),
+        };
+        let created_html = if let Some(ct) = created_token {
+            let snippet = serde_json::json!({
+                "mcpServers": {
+                    "mokka-barista": {
+                        "url": mcp_url,
+                        "headers": {
+                            "Authorization": format!("Bearer {}", ct.secret)
+                        }
+                    }
+                }
+            });
+            let snippet_str = serde_json::to_string_pretty(&snippet).unwrap_or_default();
+            format!(
+                "<div class=\"alert alert-ok\" style=\"flex-direction:column;align-items:stretch;gap:.5rem;margin-bottom:1rem\">\
+                   <strong>{lbl_once}</strong>\
+                   {}\
+                   <label style=\"font-size:.82rem;font-weight:600\">{lbl_snippet}</label>\
+                   <textarea id=\"mcp-snippet\" rows=\"8\" readonly style=\"font-family:monospace;font-size:.78rem;width:100%;box-sizing:border-box\">{}</textarea>\
+                 </div>",
+                copy_field("new-pat-secret", "Personal Access Token", &ct.secret),
+                html_escape(&snippet_str)
+            )
+        } else {
+            String::new()
+        };
+
+        let mut tok_rows = String::new();
+        for tk in &tokens_resp.tokens {
+            let tid = urlencoding::encode(&tk.id);
+            let scopes_chips: String = tk
+                .scopes
+                .iter()
+                .map(|s| format!("<span class=\"chip\">{}</span>", html_escape(s)))
+                .collect();
+            let last_used = tk
+                .last_used_at
+                .map(|ts| format_mtime(ts, lang))
+                .unwrap_or_else(|| "—".to_string());
+            let exp = tk
+                .expires_at
+                .map(|ts| format_mtime(ts, lang))
+                .unwrap_or_else(|| "∞".to_string());
+            tok_rows.push_str(&format!(
+                "<tr><td><strong>{}</strong><div class=\"hint\"><code>{}…</code></div></td>\
+                   <td><div class=\"chips\">{scopes_chips}</div></td>\
+                   <td>{exp}</td><td>{last_used}</td>\
+                   <td><form method=\"post\" action=\"/settings/tokens/{tid}/delete\"><button type=\"submit\" class=\"btn-outline btn-sm\">{lbl_revoke}</button></form></td></tr>",
+                html_escape(&tk.name),
+                html_escape(&tk.prefix),
+            ));
+        }
+        let tok_table = if tok_rows.is_empty() {
+            format!("<p class=\"hint\">{lbl_no_tok}</p>")
+        } else {
+            format!("<div class=\"table-wrap\"><table class=\"admin-table\"><tbody>{tok_rows}</tbody></table></div>")
+        };
+
+        let mut scope_boxes = String::new();
+        for sc in &tokens_resp.available_scopes {
+            let checked = if sc.ends_with(":read") { " checked" } else { "" };
+            scope_boxes.push_str(&format!(
+                "<label style=\"display:inline-flex;align-items:center;gap:.35rem;font-size:.85rem\">\
+                   <input type=\"checkbox\" name=\"scope\" value=\"{}\"{checked}/> <code>{}</code>\
+                 </label>",
+                html_escape(sc),
+                html_escape(sc)
+            ));
+        }
+
+        let create_form = format!(
+            "<form method=\"post\" action=\"/settings/tokens\" style=\"display:flex;flex-direction:column;gap:.65rem;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)\">\
+               <h4 style=\"margin:0\">{lbl_new}</h4>\
+               <div style=\"display:flex;gap:.5rem;flex-wrap:wrap\">\
+                 <input type=\"text\" name=\"name\" placeholder=\"{lbl_name}\" maxlength=\"80\" required style=\"flex:1;min-width:200px\"/>\
+                 <select name=\"expires_in_days\" aria-label=\"{lbl_exp}\">\
+                   <option value=\"30\">30 d</option>\
+                   <option value=\"90\" selected>90 d</option>\
+                   <option value=\"365\">1 y</option>\
+                   <option value=\"0\">∞</option>\
+                 </select>\
+               </div>\
+               <div><div class=\"hint\" style=\"margin-bottom:.3rem\">{lbl_scopes}</div>\
+                 <div style=\"display:flex;flex-wrap:wrap;gap:.65rem\">{scope_boxes}</div></div>\
+               <div><button type=\"submit\" class=\"btn-primary btn-sm\">{lbl_create}</button></div>\
+             </form>"
+        );
+
+        let audit_html = if mcp_audit.is_empty() {
+            format!("<h4 style=\"margin:1.1rem 0 .4rem\">{lbl_audit}</h4><p class=\"hint\">{lbl_no_audit}</p>")
+        } else {
+            let mut arows = String::new();
+            for e in mcp_audit {
+                let st = if e.ok { "OK" } else { "ERR" };
+                arows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{st} ({} ms)</td></tr>",
+                    format_mtime(e.created_at, lang),
+                    html_escape(&e.token_name),
+                    html_escape(&e.tool_name),
+                    html_escape(&e.target),
+                    e.duration_ms
+                ));
+            }
+            format!(
+                "<h4 style=\"margin:1.1rem 0 .4rem\">{lbl_audit}</h4>\
+                 <div class=\"table-wrap\"><table class=\"admin-table\"><tbody>{arows}</tbody></table></div>"
+            )
+        };
+
+        settings_card(
+            lbl_title,
+            lbl_desc,
+            &format!(
+                "{}{}{tok_table}{create_form}{audit_html}",
+                copy_field("c-mcp-url", "MCP Endpoint", &mcp_url),
+                created_html
+            ),
+        )
+    } else {
+        String::new()
+    };
+
     let body = format!(
         "<div class=\"page-wrap\">\
            <div class=\"page-head\"><h1>{}</h1><p class=\"muted\">{}</p></div>\
-           {appearance}{language}{file_list}{connect}{about}\
+           {appearance}{language}{file_list}{connect}{mcp_section}{about}\
          </div>{script}",
         txt.settings_title, txt.settings_subtitle,
     );
@@ -3389,6 +3629,7 @@ mod tests {
             lang: "en".to_string(),
             has_avatar: false,
             apps: vec![],
+            mcp_enabled: false,
         };
         let entries = vec![
             DavEntry {
@@ -3429,6 +3670,7 @@ mod tests {
             lang: "de".to_string(),
             has_avatar: false,
             apps: vec![],
+            mcp_enabled: false,
         };
         let spaces = vec![SpaceInfo {
             id: "sp-uuid-123".to_string(),

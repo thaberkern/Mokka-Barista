@@ -13,6 +13,13 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.26.0] - 2026-12-21
+### Added
+- **core**: Typen `ApiTokenInfo`, `CreatedApiToken`, `TokensListResponse`, `McpAuditEntry` und `ExtractedContent` für die MCP-Schnittstelle (`specs/004-mcp.md`).
+- **cupping**: Interner Endpunkt `GET /extracted/{node_id}` zur Auslieferung zwischengespeicherter extrahierter Texte (`body`, `ocr_text`, `photo_text`) für MCP-Dateilesezugriffe.
+- **boiler**: MCP-Server über Streamable HTTP (`POST /mcp`, JSON-RPC 2.0, `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, Origin-Schutz, 4 MB Limit), Personal Access Tokens (`mb_pat_…`, SHA-256-gehasht in `api_tokens`), Gruppen-Freigabe `mcp` (Opt-out, ODER, Admin-Bypass), erweiterbare `McpAppProvider`-Registry mit dynamischer Tool-Discovery, 9 Drive-Tools (`drive_*` inkl. `cupping`-Extraktion & `ristretto`-Bildvorschau, sicheres Löschen nur in den Papierkorb), 5 Tasks-Tools (`tasks_*`), Audit-Log (`mcp_audit_log` inkl. periodischer Aufbewahrungs-Bereinigung) sowie REST-Endpunkte `/api/tokens*`, `/api/mcp/audit` und `/api/admin/mcp/audit`.
+- **crema**: Neuer Abschnitt **„MCP & API-Tokens“** unter `/settings` (PAT-Verwaltung, Scope-Checkboxen, einmalige Token-Anzeige inkl. kopierbarem MCP-Client-JSON-Snippet und eigenem Audit-Log; bei deaktiviertem MCP ausgeblendet) sowie MCP-Schalter im Admin-Tab „Gruppen“ und neuer Admin-Tab **„MCP-Audit“** (`/admin?tab=mcp`).
+
 ## [0.25.0] - 2026-12-21
 ### Added
 - **core**: Domain-Modelle für die Aufgabenverwaltung in `crates/core/src/tasks.rs` (`TaskPriority`, `TaskSharePerm`, `TaskList`, `TaskListShare`, `TaskAssigneeOption`, `TaskSmartCounts`, `TaskListsOverview`, `TaskAttachment`, `TaskItem`).
