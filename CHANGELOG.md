@@ -13,6 +13,10 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.31.1] - 2026-12-21
+### Changed
+- **grader / cupping / boiler / crema / Ops / Docs**: Optionalen KI-Bildsuche-Service von `vision` auf **`grader`** umbenannt (`services/grader/`, Compose-Service `grader`, Volume `grader_models`, Umgebungsvariablen `GRADER_URL`, `GRADER_MODEL`, `GRADER_THREADS`, `GRADER_MIN_SCORE`, `GRADER_SIMILAR_MIN_SCORE`, `GRADER_TIMEOUT_SECS`, `GRADER_HF_REPO`).
+
 ## [0.31.0] - 2026-12-21
 ### Added
 - **grader / cupping / core / boiler / crema**: Optionale lokale Bildinhaltssuche auf CPU (`specs/008-visual-image-search.md`): neuer optionaler Service `services/grader/` (SigLIP2 ONNX Runtime mit Presets `small` und `base`, Docker-Compose-Profil `ai`), `f16`-Vektorspeicher & Hybrid-Suche (`scope=visual` & `scope=all`) sowie `GET /similar/{node_id}` in `cupping`, Filter-Chip „Bildinhalt“ und Lightbox-Button „Ähnliche Fotos“ in `crema`, Health-Integration (`GET /status`, `VisualSearchHealth`, `POST /api/admin/health/rebuild-visual`) in CLI und `/admin?tab=health`.
