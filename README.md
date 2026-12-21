@@ -15,10 +15,10 @@
 </p>
 
 <p align="center">
-  <a href="https://thaberkern.github.io/mokka-barista/"><strong>Documentation</strong></a> ·
-  <a href="https://thaberkern.github.io/mokka-barista/user/">User Guide</a> ·
-  <a href="https://thaberkern.github.io/mokka-barista/operator/">Operator Guide</a> ·
-  <a href="https://thaberkern.github.io/mokka-barista/operator/reverse-proxy">Reverse Proxy (Caddy &amp; Nginx)</a>
+  <a href="https://thaberkern.github.io/Mokka-Barista/"><strong>Documentation</strong></a> ·
+  <a href="https://thaberkern.github.io/Mokka-Barista/user/">User Guide</a> ·
+  <a href="https://thaberkern.github.io/Mokka-Barista/operator/">Operator Guide</a> ·
+  <a href="https://thaberkern.github.io/Mokka-Barista/operator/reverse-proxy">Reverse Proxy (Caddy &amp; Nginx)</a>
 </p>
 
 <p align="center">

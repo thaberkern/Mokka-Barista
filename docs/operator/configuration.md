@@ -29,7 +29,7 @@ All services are configured via environment variables in `.env` (loaded automati
 | `BOILER_AUTH_TOKEN` | `dev-token` | Service token matching `boiler`'s `AUTH_TOKEN`. |
 | `RISTRETTO_URL` | `http://ristretto:8081` | Internal thumbnailer URL. |
 | `CUPPING_URL` | `http://cupping:8082` | Internal search service URL. |
-| `DOCS_URL` | `https://thaberkern.github.io/mokka-barista/` | External documentation link shown in Settings and the profile menu. Set to an empty string (`DOCS_URL=`) to hide the link. |
+| `DOCS_URL` | `https://thaberkern.github.io/Mokka-Barista/` | External documentation link shown in Settings and the profile menu. Set to an empty string (`DOCS_URL=`) to hide the link. |
 
 ## `cupping` (Full-Text Search & Content Indexing)
 

@@ -18,7 +18,7 @@ impl Config {
                 let t = v.trim();
                 if t.is_empty() { None } else { Some(t.to_string()) }
             }
-            Err(_) => Some("https://thaberkern.github.io/mokka-barista/".to_string()),
+            Err(_) => Some("https://thaberkern.github.io/Mokka-Barista/".to_string()),
         };
         Self {
             bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string()),

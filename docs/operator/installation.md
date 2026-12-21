@@ -11,8 +11,8 @@
 On a Linux server, use the included installer script to generate strong random secrets, create `.env`, build images, and start the stack:
 
 ```bash
-git clone https://github.com/thaberkern/mokka-barista.git
-cd mokka-barista
+git clone https://github.com/thaberkern/Mokka-Barista.git
+cd Mokka-Barista
 ./scripts/install.sh
 ```
 
@@ -23,8 +23,8 @@ The script checks Docker/Compose, creates `.env` with generated `AUTH_PASS`, `AU
 1. Clone the repository and copy `.env.example` (or create `.env` using the [Configuration Reference](/operator/configuration)):
 
 ```bash
-git clone https://github.com/thaberkern/mokka-barista.git
-cd mokka-barista
+git clone https://github.com/thaberkern/Mokka-Barista.git
+cd Mokka-Barista
 ```
 
 2. Validate your Compose configuration:
