@@ -286,6 +286,24 @@ body.pv-open { overflow: hidden; }
 .pv-actions { display: flex; flex-direction: column; gap: .5rem; }
 .pv-actions a { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; }
 
+/* Bild-Metadaten */
+/* With photo data and a map the panel gets long: it stays in view and scrolls by itself. */
+@media (min-width: 861px) {
+  .details-panel.open { position: sticky; top: 1rem; align-self: flex-start; max-height: calc(100vh - 2rem); overflow-y: auto; }
+  .details-panel.open > * { flex-shrink: 0; }
+}
+.img-meta { display: flex; flex-direction: column; gap: .7rem; border-top: 1px solid var(--border); padding-top: .9rem; }
+.img-meta-title { font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.img-meta .kv { font-size: .82rem; }
+.img-meta .kv dd { overflow-wrap: anywhere; }
+.img-map { display: flex; flex-direction: column; gap: .45rem; font-size: .82rem; }
+.img-map-head { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.img-map-head span:first-child { color: var(--muted); }
+.img-map-pos { font-family: var(--font-mono); font-size: .78rem; }
+.img-map iframe { width: 100%; height: 220px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.img-map a { color: var(--accent-text); text-decoration: none; font-weight: 500; align-self: flex-start; }
+.img-map a:hover { text-decoration: underline; }
+
 /* Papierkorb */
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
 .page-head .breadcrumbs { margin-bottom: .25rem; }

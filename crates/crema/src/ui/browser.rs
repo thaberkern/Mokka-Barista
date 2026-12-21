@@ -489,6 +489,7 @@ pub(super) fn render_browser(
                  <dt>{type_}</dt><dd id=\"pv-type\"></dd>\
                  <dt>{location}</dt><dd id=\"pv-loc\"></dd>\
                </dl>\
+               <div id=\"pv-exif\" class=\"img-meta\" hidden></div>\
                <div class=\"pv-actions\">\
                  <a id=\"pv-dl\" class=\"btn-primary\" download>{DOWNLOAD_ICON_SVG}<span>{download}</span></a>\
                  <a id=\"pv-edit\" class=\"btn-outline\" hidden>{EDIT_ICON_SVG}<span id=\"pv-edit-label\"></span></a>\
@@ -537,6 +538,7 @@ pub(super) fn render_browser(
              <span class=\"meta-k\">ETag</span><span id=\"d-etag\" class=\"meta-v\">-</span>\
              <span class=\"meta-k\">ID</span><span id=\"d-id\" class=\"meta-v\">-</span>\
            </div>\
+           <div id=\"d-exif\" class=\"img-meta\" hidden></div>\
          </aside>",
         txt.details_title, b("close"), txt.select_file_hint, txt.last_modified_label, txt.col_size, txt.content_type_label,
     );

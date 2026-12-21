@@ -1,7 +1,9 @@
 # Changelog
 
-Alle nennenswerten Änderungen an Mokka Barista werden pro Komponente dokumentiert.
-Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit Semantic Versioning je Crate.
+Alle nennenswerten Änderungen an Mokka Barista werden hier dokumentiert.
+Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit Semantic Versioning.
+
+Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cupping`, `drip`) dieselbe Versionsnummer; ein Eintrag gilt für das ganze Release, betroffene Komponenten stehen fett davor. Git-Tags heißen `v<version>`. Die Einträge darunter stammen aus der Zeit, in der jede Komponente einzeln versioniert wurde (Tags `mokkabarista-<crate>-v<version>`).
 
 ## [Unreleased]
 ### Added
@@ -10,6 +12,18 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) mit
 - **Tests & Ops**: Erweiterte WebDAV-/OCS-Kompatibilitätstests in `crates/boiler/tests/webdav_tus.rs` sowie End-to-End-Smoke-Test-Skript `scripts/smoke_compose.sh` für den `docker compose`-Stack.
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
+
+## [0.20.0] - 2026-12-21
+### Added
+- **crema**: Bilder zeigen im Detailbereich und in der Seitenleiste der Vorschau ihre Foto-Metadaten: Abmessungen, Aufnahmezeit, Kamera, Objektiv, Belichtung (Zeit, Blende, ISO), Brennweite, Blitz und Software.
+- **crema**: Enthält ein Foto GPS-Koordinaten, erscheinen Position und Höhe sowie eine OpenStreetMap-Karte mit Markierung und ein Link zur großen Karte. Die Karte wird von openstreetmap.org geladen.
+- **crema**: Neuer Endpunkt `GET /api/image-meta?path=` (Proxy zu boiler, nur mit Anmeldung).
+- **boiler**: `GET /api/image-meta?path=` liest Bildgröße und EXIF-Daten (Kamera, Belichtung, Aufnahmezeit, GPS) einer Datei, die der Benutzer lesen darf. Gelesen wird nur der Dateikopf (`imagesize`, `kamadak-exif`); die EXIF-Ausrichtung wird bei den Abmessungen berücksichtigt, GPS (0, 0) gilt als „keine Position“.
+- **core**: `ImageMeta` und `GpsPosition` für die Bild-Metadaten.
+- **Doku**: Spezifikation `specs/inhaltsindexierung.md` für OCR-, EXIF-, PDF- und Office-Text in der Volltextsuche.
+### Changed
+- **Alle Komponenten**: Gemeinsame Versionsnummer statt einer Version je Crate (`version.workspace = true`, ADR-004 abgelöst). Die Komponenten springen dafür auf 0.20.0: `core` von 0.8.0, `boiler` von 0.10.0, `crema` von 0.19.0, `ristretto`, `cupping` und `drip` von 0.2.1.
+- **crema**: Der Detailbereich bleibt am Desktop beim Scrollen sichtbar und scrollt bei langem Inhalt selbst.
 
 ## [mokkabarista-crema] - 0.19.0 (2026-12-20)
 ### Added

@@ -16,7 +16,7 @@ All Rust components live in a single Cargo workspace (`Cargo.toml` at repo root)
 
 ## Versioning
 
-- **Per-component SemVer**: `[workspace.package]` intentionally omits `version`. Each crate defines its own `version` in `crates/*/Cargo.toml`. When bumping a crate version, also add an entry under that component in `CHANGELOG.md`.
+- **One shared SemVer version** (ADR-006): the version lives only in `[workspace.package]` of the root `Cargo.toml`; every crate uses `version.workspace = true`. When bumping it, add one entry `## [<version>] - <date>` to `CHANGELOG.md`, prefixing each item with the affected component in bold (e.g. `**crema**:`). Release tags are `v<version>`.
 
 ## Protocol & Compatibility
 

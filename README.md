@@ -196,7 +196,7 @@ After changing a service, rebuild and restart only that one:
 docker compose build crema && docker compose up -d crema
 ```
 
-Each crate is versioned on its own; when you bump a version, add an entry for that component to `CHANGELOG.md`.
+All components share one version, set in the root `Cargo.toml` (`[workspace.package]`). When you bump it, add an entry to `CHANGELOG.md`; releases are tagged `v<version>`.
 
 ## License
 

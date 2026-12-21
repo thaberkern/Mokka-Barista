@@ -106,6 +106,40 @@ pub fn normalize_lang(raw: &str) -> &'static str {
     }
 }
 
+/// Image properties read from the file header and its EXIF data. Every
+/// field is optional: many images carry only some of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageMeta {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub lens: Option<String>,
+    /// Capture time as written by the camera (local time, no zone),
+    /// `YYYY-MM-DDTHH:MM:SS`.
+    pub taken_at: Option<String>,
+    /// Exposure time, e.g. `1/250` or `2 s`.
+    pub exposure_time: Option<String>,
+    pub f_number: Option<f64>,
+    pub iso: Option<u32>,
+    /// Focal length in mm.
+    pub focal_length: Option<f64>,
+    pub focal_length_35mm: Option<u32>,
+    /// Whether the flash fired.
+    pub flash: Option<bool>,
+    pub software: Option<String>,
+    pub gps: Option<GpsPosition>,
+}
+
+/// Where a photo was taken, in decimal degrees (WGS 84).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GpsPosition {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Meters above sea level.
+    pub altitude: Option<f64>,
+}
+
 /// An item in the trash: the node lives under `/.trash/{id}` until it is
 /// restored or purged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

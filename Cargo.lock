@@ -962,6 +962,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "imagesize"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1029,6 +1035,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
 ]
 
 [[package]]
@@ -1180,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-boiler"
-version = "0.10.0"
+version = "0.20.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1190,6 +1205,8 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
+ "imagesize",
+ "kamadak-exif",
  "mokkabarista-core",
  "percent-encoding",
  "quick-xml",
@@ -1207,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-core"
-version = "0.8.0"
+version = "0.20.0"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -1216,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-crema"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1233,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-cupping"
-version = "0.2.1"
+version = "0.20.0"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1249,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-drip"
-version = "0.2.1"
+version = "0.20.0"
 dependencies = [
  "axum",
  "clap",
@@ -1267,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "mokkabarista-ristretto"
-version = "0.2.1"
+version = "0.20.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1312,6 +1329,12 @@ name = "murmurhash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2195bf6aa996a481483b29d62a7663eed3fe39600c460e323f8ff41e90bdd89b"
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "nom"

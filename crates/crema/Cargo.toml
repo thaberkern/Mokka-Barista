@@ -1,6 +1,6 @@
 [package]
 name = "mokkabarista-crema"
-version = "0.19.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 

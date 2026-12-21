@@ -389,6 +389,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/children", get(api_children))
         .route("/api/zip", post(api_zip))
         .route("/api/usage", get(api_usage))
+        .route("/api/image-meta", get(api_image_meta))
         .route("/api/download", get(api_download))
         .route("/api/thumbnails/{node_id}", get(api_thumbnail))
         .route("/api/search", get(api_search))
@@ -2432,6 +2433,33 @@ async fn api_usage(State(state): State<AppState>, headers_map: HeaderMap) -> Res
     {
         Ok(r) if r.status().is_success() => {
             json_status(StatusCode::OK, r.json().await.unwrap_or(serde_json::Value::Null))
+        }
+        _ => json_status(StatusCode::BAD_GATEWAY, serde_json::Value::Null),
+    }
+}
+
+/// Image dimensions, EXIF and GPS data of a file, for the details panel.
+async fn api_image_meta(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    let Some(auth_hdr) = extract_cookie_auth(&headers_map) else {
+        return unauthorized();
+    };
+    match state
+        .client
+        .get(format!("{}/api/image-meta", boiler_base(&state)))
+        .query(&[("path", normalize_rel(&q.path))])
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            json_status(StatusCode::OK, r.json().await.unwrap_or(serde_json::Value::Null))
+        }
+        Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN || r.status() == reqwest::StatusCode::NOT_FOUND => {
+            json_status(StatusCode::NOT_FOUND, serde_json::Value::Null)
         }
         _ => json_status(StatusCode::BAD_GATEWAY, serde_json::Value::Null),
     }

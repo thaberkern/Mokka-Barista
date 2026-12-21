@@ -1678,3 +1678,127 @@ async fn trash_restore_zip_and_tus_ownership() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// One TIFF IFD entry: tag, type (2 ASCII, 3 SHORT, 4 LONG, 5 RATIONAL),
+/// count and the big-endian value bytes.
+type IfdEntry = (u16, u16, u32, Vec<u8>);
+
+fn ifd_len(entries: &[IfdEntry]) -> u32 {
+    let data: usize = entries.iter().filter(|e| e.3.len() > 4).map(|e| e.3.len()).sum();
+    (2 + entries.len() * 12 + 4 + data) as u32
+}
+
+fn ifd_bytes(entries: &[IfdEntry], start: u32) -> Vec<u8> {
+    let mut out = (entries.len() as u16).to_be_bytes().to_vec();
+    let mut data: Vec<u8> = Vec::new();
+    let data_start = start + 2 + entries.len() as u32 * 12 + 4;
+    for (tag, typ, count, value) in entries {
+        out.extend(tag.to_be_bytes());
+        out.extend(typ.to_be_bytes());
+        out.extend(count.to_be_bytes());
+        if value.len() > 4 {
+            out.extend((data_start + data.len() as u32).to_be_bytes());
+            data.extend(value);
+        } else {
+            let mut v = value.clone();
+            v.resize(4, 0);
+            out.extend(v);
+        }
+    }
+    out.extend(0u32.to_be_bytes());
+    out.extend(data);
+    out
+}
+
+fn rationals(parts: &[(u32, u32)]) -> Vec<u8> {
+    parts.iter().flat_map(|(n, d)| n.to_be_bytes().into_iter().chain(d.to_be_bytes())).collect()
+}
+
+fn ascii(s: &str) -> (u32, Vec<u8>) {
+    let mut v = s.as_bytes().to_vec();
+    v.push(0);
+    (v.len() as u32, v)
+}
+
+/// A minimal JPEG (640×480, rotated by 90° via EXIF orientation) with
+/// camera, exposure and GPS data in its EXIF block.
+fn jpeg_with_exif() -> Vec<u8> {
+    let (make_n, make) = ascii("Apple");
+    let (model_n, model) = ascii("Apple iPhone 15");
+    let (date_n, date) = ascii("2024:05:01 12:34:56");
+    let exif_ifd: Vec<IfdEntry> = vec![
+        (0x829A, 5, 1, rationals(&[(1, 250)])),
+        (0x829D, 5, 1, rationals(&[(18, 10)])),
+        (0x8827, 3, 1, 100u16.to_be_bytes().to_vec()),
+        (0x9003, 2, date_n, date),
+        (0x9209, 3, 1, 16u16.to_be_bytes().to_vec()),
+        (0x920A, 5, 1, rationals(&[(26, 1)])),
+    ];
+    let gps_ifd: Vec<IfdEntry> = vec![
+        (0x0001, 2, 2, b"N\0".to_vec()),
+        (0x0002, 5, 3, rationals(&[(48, 1), (8, 1), (1475, 100)])),
+        (0x0003, 2, 2, b"W\0".to_vec()),
+        (0x0004, 5, 3, rationals(&[(11, 1), (34, 1), (318, 10)])),
+        (0x0006, 5, 1, rationals(&[(520, 1)])),
+    ];
+    let ifd0_template = |exif_at: u32, gps_at: u32| -> Vec<IfdEntry> {
+        vec![
+            (0x010F, 2, make_n, make.clone()),
+            (0x0110, 2, model_n, model.clone()),
+            (0x0112, 3, 1, 6u16.to_be_bytes().to_vec()),
+            (0x8769, 4, 1, exif_at.to_be_bytes().to_vec()),
+            (0x8825, 4, 1, gps_at.to_be_bytes().to_vec()),
+        ]
+    };
+    let exif_at = 8 + ifd_len(&ifd0_template(0, 0));
+    let gps_at = exif_at + ifd_len(&exif_ifd);
+    let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+    tiff.extend(ifd_bytes(&ifd0_template(exif_at, gps_at), 8));
+    tiff.extend(ifd_bytes(&exif_ifd, exif_at));
+    tiff.extend(ifd_bytes(&gps_ifd, gps_at));
+
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend(((app1.len() + 2) as u16).to_be_bytes());
+    jpeg.extend(app1);
+    // SOF0: 8 bit, 480 rows, 640 columns, 3 components.
+    jpeg.extend([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0xE0, 0x02, 0x80, 0x03]);
+    jpeg.extend([1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1]);
+    jpeg.extend([0xFF, 0xD9]);
+    jpeg
+}
+
+#[tokio::test]
+async fn image_meta_reads_exif_and_gps() {
+    let (app, _dir, _events) = test_app();
+    let admin = basic_auth();
+    assert_eq!(call(&app, Method::PUT, "/dav/foto.jpg", &admin, Body::from(jpeg_with_exif())).await.0, StatusCode::CREATED);
+    assert_eq!(call(&app, Method::PUT, "/dav/notiz.txt", &admin, Body::from("hallo")).await.0, StatusCode::CREATED);
+
+    let (st, _, body) = call(&app, Method::GET, "/api/image-meta?path=/foto.jpg", &admin, Body::empty()).await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let m: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((m["width"].as_u64(), m["height"].as_u64()), (Some(480), Some(640)), "orientation 6 swaps the sides: {m}");
+    assert_eq!(m["camera_make"], "Apple");
+    assert_eq!(m["camera_model"], "Apple iPhone 15");
+    assert_eq!(m["taken_at"], "2024-05-01T12:34:56");
+    assert_eq!(m["exposure_time"], "1/250");
+    assert_eq!(m["f_number"], 1.8);
+    assert_eq!(m["iso"], 100);
+    assert_eq!(m["focal_length"], 26.0);
+    assert_eq!(m["flash"], false);
+    let lat = m["gps"]["latitude"].as_f64().unwrap();
+    let lon = m["gps"]["longitude"].as_f64().unwrap();
+    assert!((lat - 48.137431).abs() < 1e-5, "{lat}");
+    assert!((lon + 11.5755).abs() < 1e-5, "west is negative: {lon}");
+    assert_eq!(m["gps"]["altitude"], 520.0);
+
+    // Files without EXIF give an empty answer, folders and missing files 404.
+    let (st, _, body) = call(&app, Method::GET, "/api/image-meta?path=/notiz.txt", &admin, Body::empty()).await;
+    assert_eq!(st, StatusCode::OK);
+    let m: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(m["gps"].is_null() && m["camera_make"].is_null());
+    assert_eq!(call(&app, Method::GET, "/api/image-meta?path=/gibtsnicht.jpg", &admin, Body::empty()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, Method::GET, "/api/image-meta?path=/", &admin, Body::empty()).await.0, StatusCode::NOT_FOUND);
+}

@@ -243,3 +243,34 @@ pub async fn zip_download(
     }
     res
 }
+
+#[derive(Debug, Deserialize)]
+pub struct PathQuery {
+    pub path: String,
+}
+
+/// `GET /api/image-meta?path=`: dimensions and EXIF data (camera,
+/// exposure, GPS) of an image the caller may read.
+pub async fn image_meta(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    axum::extract::Query(q): axum::extract::Query<PathQuery>,
+) -> Response {
+    let node = match state.storage.get_node(&q.path) {
+        Ok(n) if !is_trash_path(&n.path) && matches!(n.kind, mokkabarista_core::model::NodeKind::File) => n,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return map_storage_error(e),
+    };
+    if !state
+        .storage
+        .check_node_access(&node.id, &auth.user_id, auth.role, false)
+        .unwrap_or(false)
+    {
+        return (StatusCode::FORBIDDEN, "Read access denied").into_response();
+    }
+    let blob = state.storage.blob_path(&node.id);
+    match tokio::task::spawn_blocking(move || crate::image_meta::read_image_meta(&blob)).await {
+        Ok(meta) => Json(meta).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}

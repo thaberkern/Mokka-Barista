@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @AGENTS.md
 
-The rules in `AGENTS.md` (imported above) apply: crate boundaries, per-crate SemVer + `CHANGELOG.md` entry on every version bump, OpenCloud protocol compatibility. `ARCHITECTURE.md` (ADRs), `PLAN.md` (roadmap) and `CHANGELOG.md` are written in **German** — keep new entries there in German and follow the existing Keep-a-Changelog style (`## [mokkabarista-<crate>] - <version> (<date>)`).
+The rules in `AGENTS.md` (imported above) apply: crate boundaries, one shared workspace version + `CHANGELOG.md` entry on every version bump, OpenCloud protocol compatibility. `ARCHITECTURE.md` (ADRs), `PLAN.md` (roadmap) and `CHANGELOG.md` are written in **German** — keep new entries there in German and follow the existing Keep-a-Changelog style (`## [<version>] - <date>`, items prefixed with the bold component name).
 
 ## Commands
 

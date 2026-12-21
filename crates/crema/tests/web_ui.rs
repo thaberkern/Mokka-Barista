@@ -197,6 +197,14 @@ async fn start_mock_backends() -> (String, String, String) {
         .route("/api/trash/{id}", axum::routing::delete(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
         .route("/api/me/usage", get(|| async { axum::Json(json!({ "bytes": 4096, "files": 3 })) }))
         .route(
+            "/api/image-meta",
+            get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                // The path arrives decoded and normalized.
+                let lat = if q.get("path").map(String::as_str) == Some("/Fotos/Strand Bild.jpg") { 54.1 } else { 0.0 };
+                axum::Json(json!({ "width": 4032, "height": 3024, "gps": { "latitude": lat, "longitude": 7.9, "altitude": null } }))
+            }),
+        )
+        .route(
             "/api/zip",
             post(|| async { ([(header::CONTENT_TYPE, "application/zip"), (header::CONTENT_DISPOSITION, "attachment; filename=\"docs.zip\"")], "PK\x03\x04") }),
         )
@@ -909,4 +917,15 @@ async fn trash_uploads_and_downloads_go_through_crema() {
     assert_eq!(res.headers()[header::CONTENT_TYPE], "application/zip");
     let html = get_html(&app, &cookie, "/api/usage").await;
     assert!(html.contains("4096"));
+
+    // Image metadata is passed through, and only with a login.
+    let html = get_html(&app, &cookie, "/api/image-meta?path=Fotos%2FStrand%20Bild.jpg").await;
+    let meta: serde_json::Value = serde_json::from_str(&html).unwrap();
+    assert_eq!(meta["gps"]["latitude"], 54.1, "{meta}");
+    assert_eq!(meta["width"], 4032);
+    let res = send(Request::get("/api/image-meta?path=%2Fx.jpg").body(Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // The details panel has a place for it.
+    let page = get_html(&app, &cookie, "/").await;
+    assert!(page.contains("id=\"d-exif\"") && page.contains("id=\"pv-exif\""));
 }

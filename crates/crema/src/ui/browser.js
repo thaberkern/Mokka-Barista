@@ -776,6 +776,7 @@ function showPreview(){
   $('#pv-mod').textContent = d.modified || '–';
   $('#pv-type').textContent = d.ctype || ext.toUpperCase() || '–';
   $('#pv-loc').textContent = C.fav ? placeName(dirName(d.path)) : placeName(C.path);
+  loadImageMeta(r, $('#pv-exif'), function(){ return token === pvToken; });
   $('#pv-dl').href = dl(d.path, true);
   $('#pv-share').href = d.share;
   var edit = $('#pv-edit');
@@ -896,6 +897,63 @@ window.openRenameModal = function(r){
   var dot = r.dataset.dir === '1' ? -1 : inp.value.lastIndexOf('.');
   inp.setSelectionRange(0, dot > 0 ? dot : inp.value.length);
 };
+/* ---------- Bild-Metadaten (EXIF, GPS) ---------- */
+var metaCache = {};
+function fmtNum(v, digits){ return Number(v).toLocaleString(C.lang, { maximumFractionDigits: digits }); }
+function imageMetaHtml(m){
+  var rows = [];
+  function row(k, v){ if (v) rows.push('<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>'); }
+  if (m.width && m.height) {
+    var mp = m.width * m.height / 1e6;
+    row(T.img_dimensions, m.width + ' × ' + m.height + ' px' + (mp >= 0.1 ? ' · ' + fmtNum(mp, 1) + ' MP' : ''));
+  }
+  if (m.taken_at) {
+    var t = new Date(m.taken_at); // no zone: the camera's local time
+    row(T.img_taken, isNaN(t) ? m.taken_at : t.toLocaleString(C.lang, { dateStyle: 'medium', timeStyle: 'short' }));
+  }
+  var cam = [m.camera_make, m.camera_model].filter(Boolean);
+  // Many models repeat the make ("Apple" / "Apple iPhone 15").
+  if (cam.length === 2 && cam[1].toLowerCase().indexOf(cam[0].toLowerCase().split(' ')[0]) === 0) cam.shift();
+  row(T.img_camera, cam.join(' '));
+  row(T.img_lens, m.lens);
+  var exp = [];
+  if (m.exposure_time) exp.push(m.exposure_time + (m.exposure_time.indexOf('/') > 0 ? ' s' : ''));
+  if (m.f_number) exp.push('f/' + fmtNum(m.f_number, 1));
+  if (m.iso) exp.push('ISO ' + m.iso);
+  row(T.img_exposure, exp.join(' · '));
+  if (m.focal_length) row(T.img_focal, fmtNum(m.focal_length, 1) + ' mm' + (m.focal_length_35mm && Math.round(m.focal_length) !== m.focal_length_35mm ? ' (' + m.focal_length_35mm + ' mm ' + T.img_focal_35 + ')' : ''));
+  if (m.flash != null) row(T.img_flash, m.flash ? T.img_flash_on : T.img_flash_off);
+  row(T.img_software, m.software);
+  var html = rows.length ? '<dl class="kv">' + rows.join('') + '</dl>' : '';
+  var g = m.gps;
+  if (g) {
+    var lat = Number(g.latitude), lon = Number(g.longitude), dd = 0.006;
+    var pos = fmtNum(lat, 5) + ', ' + fmtNum(lon, 5) + (g.altitude != null ? ' · ' + fmtNum(g.altitude, 0) + ' m' : '');
+    var embed = 'https://www.openstreetmap.org/export/embed.html?bbox=' + [lon - dd, lat - dd / 1.6, lon + dd, lat + dd / 1.6].map(function(x){ return x.toFixed(6); }).join('%2C') +
+      '&layer=mapnik&marker=' + lat.toFixed(6) + '%2C' + lon.toFixed(6);
+    var link = 'https://www.openstreetmap.org/?mlat=' + lat.toFixed(6) + '&mlon=' + lon.toFixed(6) + '#map=16/' + lat.toFixed(6) + '/' + lon.toFixed(6);
+    html += '<div class="img-map">' +
+      '<div class="img-map-head"><span>' + esc(T.img_position) + '</span><span class="img-map-pos">' + esc(pos) + '</span></div>' +
+      '<iframe src="' + esc(embed) + '" title="' + esc(T.img_map) + '" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>' +
+      '<a href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">' + esc(T.img_open_map) + ' ↗</a></div>';
+  }
+  return html ? '<div class="img-meta-title">' + esc(T.photo_info) + '</div>' + html : '';
+}
+// Fills `box` with the image's metadata; `still()` says whether the box
+// still shows the same file once the answer arrives.
+function loadImageMeta(r, box, still){
+  box.hidden = true; box.innerHTML = '';
+  if (!r || r.dataset.kind !== 'image') return;
+  var d = r.dataset, key = d.path + '|' + d.etag;
+  function show(m){ if (!still()) return; var h = m ? imageMetaHtml(m) : ''; box.innerHTML = h; box.hidden = !h; }
+  if (key in metaCache) { show(metaCache[key]); return; }
+  fetch('/api/image-meta?path=' + encodeURIComponent(d.path), { credentials: 'same-origin' })
+    .then(function(res){ return res.ok ? res.json() : null; })
+    .then(function(m){ metaCache[key] = m; show(m); })
+    .catch(function(){ show(null); });
+}
+var detailsRow = null;
+
 window.openDetails = function(r){
   if (!r) return;
   var d = r.dataset;
@@ -905,6 +963,8 @@ window.openDetails = function(r){
   $('#d-ctype').textContent = d.ctype || '-';
   $('#d-etag').textContent = d.etag || '-';
   $('#d-id').textContent = d.id || '-';
+  detailsRow = r;
+  loadImageMeta(r, $('#d-exif'), function(){ return detailsRow === r; });
   var prev = $('#d-preview');
   if (d.thumb === '1') {
     prev.innerHTML = '<img src="/api/thumbnails/' + encodeURIComponent(d.id) + '?path=' + encodeURIComponent(d.path) + '&etag=' + encodeURIComponent(d.etag) + '" alt=""/>';

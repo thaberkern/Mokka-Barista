@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod events;
 pub mod files;
+pub mod image_meta;
 pub mod ocs;
 pub mod shares;
 pub mod storage;
@@ -44,6 +45,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/trash/{id}", delete(files::purge))
         .route("/api/trash/{id}/restore", post(files::restore))
         .route("/api/zip", post(files::zip_download))
+        .route("/api/image-meta", get(files::image_meta))
         .route("/api/me/profile", patch(shares::update_my_profile))
         .route("/api/me/password", post(shares::change_my_password))
         .route(

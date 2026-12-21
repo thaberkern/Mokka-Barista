@@ -6,7 +6,7 @@ Gesamtplan für den Aufbau des OpenCloud-inspirierten Dateiservers **Mokka Baris
 
 ### Phase 1 – Fundament, Versionierung & `imagor`-Anbindung
 - [x] Cargo-Workspace (`mokkabarista-*`) und Grundgerüst aller Crates anlegen
-- [x] Eigenständige SemVer-Versionierung je Komponente in `crates/*/Cargo.toml` und `CHANGELOG.md`
+- [x] Eigenständige SemVer-Versionierung je Komponente in `crates/*/Cargo.toml` und `CHANGELOG.md` (seit 0.20.0 durch eine gemeinsame Version ersetzt, ADR-006)
 - [x] `imagor` (`shumc/imagor`) als internen Service in `compose.yaml` hinter `mokkabarista-ristretto` einbinden
 - [x] Persistente Docker-Volumes (`boiler`-Daten, `cupping`-Index, `ristretto`-Cache) und Healthchecks in `compose.yaml` ergänzen
 
