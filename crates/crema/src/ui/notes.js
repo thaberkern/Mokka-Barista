@@ -9,8 +9,11 @@
     confirmTrash: 'Move note to Recently Deleted?',
     confirmPurge: 'Permanently delete this note?',
     confirmDelFolder: 'Delete folder? Notes inside will move to All Notes.',
-    exportPrompt: 'Target Drive path (e.g. /Notes/note.md):',
-    exported: 'Exported to Drive: ',
+    exported: 'Saved to Files: ',
+    exportDenied: 'You cannot write to this location in Files.',
+    exportMissing: 'The target folder does not exist.',
+    group: 'Group',
+    noShares: 'Not shared with anyone yet.',
     read: 'Read',
     write: 'Edit',
     remove: 'Remove'
@@ -21,8 +24,11 @@
     confirmTrash: 'Notiz in „Zuletzt gelöscht“ verschieben?',
     confirmPurge: 'Notiz endgültig löschen?',
     confirmDelFolder: 'Ordner löschen? Enthaltene Notizen bleiben unter „Alle Notizen“ erhalten.',
-    exportPrompt: 'Zielpfad in Dateien (z. B. /Notizen/notiz.md):',
-    exported: 'Nach Dateien exportiert: ',
+    exported: 'In Dateien gespeichert: ',
+    exportDenied: 'An diesem Ort in Dateien darfst du nicht schreiben.',
+    exportMissing: 'Der Zielordner existiert nicht.',
+    group: 'Gruppe',
+    noShares: 'Noch mit niemandem geteilt.',
     read: 'Lesen',
     write: 'Bearbeiten',
     remove: 'Entfernen'
@@ -43,50 +49,70 @@
     return '';
   }
 
-  function inlineMd(s){
-    var out = esc(s);
-    out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, function(_, alt, u){
-      var su = safeUrl(u);
-      return su ? '<img src="' + esc(su) + '" alt="' + alt + '"/>' : '';
-    });
-    out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(_, lbl, u){
-      var su = safeUrl(u);
-      return su ? '<a href="' + esc(su) + '" target="_blank" rel="noopener noreferrer">' + lbl + '</a>' : lbl;
-    });
-    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  function inlineMd(src){
+    var out = '', i = 0;
+    while (i < src.length) {
+      var rest = src.slice(i), m;
+      if ((m = rest.match(/^!\[([^\]\[]*)\]\(([^)]*)\)/))) {
+        var iu = safeUrl(m[2]);
+        if (iu) out += '<img src="' + esc(iu) + '" alt="' + esc(m[1]) + '" loading="lazy"/>';
+        i += m[0].length; continue;
+      }
+      if ((m = rest.match(/^\[([^\]\[]*)\]\(([^)]*)\)/))) {
+        var lu = safeUrl(m[2]);
+        out += lu ? '<a href="' + esc(lu) + '" target="_blank" rel="noopener noreferrer">' + esc(m[1]) + '</a>' : esc(m[1]);
+        i += m[0].length; continue;
+      }
+      if ((m = rest.match(/^`([^`]+)`/))) { out += '<code>' + esc(m[1]) + '</code>'; i += m[0].length; continue; }
+      if ((m = rest.match(/^\*\*(.+?)\*\*/))) { out += '<strong>' + inlineMd(m[1]) + '</strong>'; i += m[0].length; continue; }
+      if ((m = rest.match(/^\*([^* ][^*]*)\*/))) { out += '<em>' + inlineMd(m[1]) + '</em>'; i += m[0].length; continue; }
+      out += esc(src[i]); i += 1;
+    }
     return out;
   }
 
   function renderMd(md){
     var lines = String(md || '').split('\n');
-    var out = [], inCode = false, codeBuf = [];
+    var out = [], inCode = false, codeBuf = [], list = null;
+    function closeList(){ if (list) { out.push(list === 'ol' ? '</ol>' : '</ul>'); list = null; } }
+    function openList(kind){
+      if (list === kind) return;
+      closeList();
+      out.push(kind === 'ol' ? '<ol>' : (kind === 'check' ? '<ul class="checklist">' : '<ul>'));
+      list = kind;
+    }
     for (var i = 0; i < lines.length; i++) {
-      var line = lines[i];
-      if (line.trim().startsWith('```')) {
-        if (!inCode) { inCode = true; codeBuf = []; }
+      var line = lines[i], t = line.trim(), m;
+      if (t.indexOf('```') === 0) {
+        if (!inCode) { closeList(); inCode = true; codeBuf = []; }
         else { inCode = false; out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>'); }
         continue;
       }
       if (inCode) { codeBuf.push(line); continue; }
-      var mCheck = line.match(/^\s*-\s+\[([ xX])\]\s+(.*)$/);
-      if (mCheck) {
-        var done = mCheck[1].toLowerCase() === 'x';
-        out.push('<div class="check-item"><input type="checkbox" ' + (done ? 'checked ' : '') + 'onchange="notesToggleCheck(' + i + ',this.checked)"/><span>' + inlineMd(mCheck[2]) + '</span></div>');
+      if ((m = t.match(/^[-*] \[([ xX])\] (.*)$/))) {
+        openList('check');
+        var done = m[1] !== ' ';
+        out.push('<li class="check-item"><input type="checkbox" ' + (done ? 'checked ' : '') + (readOnly() ? 'disabled ' : '') +
+          'onchange="notesToggleCheck(' + i + ',this.checked)"/><span>' + inlineMd(m[2]) + '</span></li>');
         continue;
       }
-      var mH = line.match(/^(#{1,4})\s+(.*)$/);
-      if (mH) {
-        var lvl = mH[1].length;
-        out.push('<h' + lvl + '>' + inlineMd(mH[2]) + '</h' + lvl + '>');
-        continue;
-      }
-      if (line.trim() === '') { out.push('<br/>'); continue; }
-      out.push('<p style="margin:.35rem 0">' + inlineMd(line) + '</p>');
+      if ((m = t.match(/^[-*] (.*)$/))) { openList('ul'); out.push('<li>' + inlineMd(m[1]) + '</li>'); continue; }
+      if ((m = t.match(/^\d{1,4}\. (.*)$/))) { openList('ol'); out.push('<li>' + inlineMd(m[1]) + '</li>'); continue; }
+      closeList();
+      if (t === '') continue;
+      if ((m = t.match(/^(#{1,4}) (.*)$/))) { var lv = m[1].length; out.push('<h' + lv + '>' + inlineMd(m[2]) + '</h' + lv + '>'); continue; }
+      if ((m = t.match(/^>\s?(.*)$/))) { out.push('<blockquote>' + inlineMd(m[1]) + '</blockquote>'); continue; }
+      if (t === '---' || t === '***') { out.push('<hr/>'); continue; }
+      out.push('<p>' + inlineMd(t) + '</p>');
     }
     if (inCode) out.push('<pre><code>' + esc(codeBuf.join('\n')) + '</code></pre>');
+    closeList();
     return out.join('');
+  }
+
+  function readOnly(){
+    var ta = document.getElementById('ne-content');
+    return !ta || ta.readOnly;
   }
 
   function api(url, opts){
@@ -98,9 +124,11 @@
     return fetch(url, opts);
   }
 
-  function setStatus(txt){
+  function setStatus(txt, err){
     var el = document.getElementById('ne-status');
-    if (el) el.textContent = txt;
+    if (!el) return;
+    el.textContent = txt;
+    el.classList.toggle('err', !!err);
   }
 
   function updatePreview(){
@@ -109,12 +137,23 @@
     if (ta && pv) pv.innerHTML = renderMd(ta.value);
   }
 
-  window.notesSetMode = function(mode){
+  function effectiveMode(mode){
+    if (mode === 'split' && window.innerWidth <= 1100) return 'edit';
+    return mode;
+  }
+  window.notesSetMode = function(mode, keep){
     var ws = document.getElementById('ne-workspace');
     if (!ws) return;
+    if (!keep) localStorage.setItem('mokka_notes_mode', mode);
+    var eff = effectiveMode(mode);
     ws.classList.remove('mode-preview', 'mode-edit', 'mode-split');
-    ws.classList.add('mode-' + mode);
-    if (mode !== 'edit') updatePreview();
+    ws.classList.add('mode-' + eff);
+    document.querySelectorAll('.notes-editor-bar .seg-btn').forEach(function(b){
+      var on = b.dataset.mode === eff;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (eff !== 'edit') updatePreview();
   };
 
   window.notesScheduleSave = function(){
@@ -141,7 +180,7 @@
       if (r.status === 409) {
         var cb = document.getElementById('ne-conflict');
         if (cb) cb.classList.add('open');
-        setStatus(L.err);
+        setStatus(L.err, true);
         return null;
       }
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -154,7 +193,7 @@
       var cb = document.getElementById('ne-conflict');
       if (cb) cb.classList.remove('open');
     }).catch(function(){
-      setStatus(L.err);
+      setStatus(L.err, true);
     });
   }
 
@@ -183,6 +222,19 @@
     var ta = document.getElementById('ne-content');
     if (!ta || ta.readOnly) return;
     var s = ta.selectionStart || 0, e = ta.selectionEnd || 0;
+    if (!suffix && / $/.test(prefix)) {
+      // Line formats (headings, lists) belong at the start of the line.
+      var ls = ta.value.lastIndexOf('\n', s - 1) + 1;
+      var line = ta.value.slice(ls);
+      var stripped = line.replace(/^(#{1,4} |[-*] \[[ xX]\] |[-*] |\d{1,4}\. )/, '');
+      var removed = line.length - stripped.length;
+      ta.value = ta.value.slice(0, ls) + prefix + stripped;
+      ta.focus();
+      var pos = Math.max(ls + prefix.length, s - removed + prefix.length);
+      ta.selectionStart = ta.selectionEnd = pos;
+      notesScheduleSave();
+      return;
+    }
     var sel = ta.value.slice(s, e);
     ta.value = ta.value.slice(0, s) + prefix + sel + (suffix || '') + ta.value.slice(e);
     ta.focus();
@@ -233,24 +285,39 @@
     var blob = new Blob([ta ? ta.value : active.content], { type: 'text/markdown;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = (active.summary.title || 'note').replace(/[^\w\-]+/g, '_') + '.md';
+    a.download = fileBase() + '.md';
     a.click();
+    if (typeof closeCtxMenus === 'function') closeCtxMenus();
   };
 
+  function fileBase(){
+    var t = (active.summary.title || 'note').replace(/^[#\s]+/, '');
+    return (t || 'note').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'note';
+  }
   window.notesExportDrive = function(){
     if (!active) return;
-    var def = '/' + (active.summary.title || 'note').replace(/[^\w\-]+/g, '_') + '.md';
-    var dst = prompt(L.exportPrompt, def);
+    if (typeof closeCtxMenus === 'function') closeCtxMenus();
+    var inp = document.getElementById('ne-export-path');
+    inp.value = '/' + fileBase() + '.md';
+    document.getElementById('m-note-export').classList.add('open');
+    setTimeout(function(){ inp.focus(); inp.setSelectionRange(1, inp.value.length - 3); }, 30);
+  };
+  window.notesSubmitExport = function(e){
+    e.preventDefault();
+    var dst = document.getElementById('ne-export-path').value.trim();
     if (!dst) return;
     api('/api/notes/' + encodeURIComponent(active.summary.id) + '/export-drive', {
       method: 'POST',
       body: JSON.stringify({ path: dst })
     }).then(function(r){
+      if (r.status === 403) throw new Error(L.exportDenied);
+      if (r.status === 409 || r.status === 404) throw new Error(L.exportMissing);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function(res){
-      alert(L.exported + res.path);
-    }).catch(function(e){ alert(e.message); });
+      notesCloseModals();
+      setStatus(L.exported + res.path);
+    }).catch(function(err){ alert(err.message); });
   };
 
   function uploadImageFile(file){
@@ -295,6 +362,7 @@
   };
 
   window.notesOpenShare = function(kind, id){
+    if (typeof closeCtxMenus === 'function') closeCtxMenus();
     document.getElementById('ns-kind').value = kind;
     document.getElementById('ns-id').value = id;
     document.getElementById('m-note-share').classList.add('open');
@@ -316,15 +384,15 @@
       (tg.groups || []).forEach(function(g){
         var o = document.createElement('option');
         o.value = 'group:' + g.id;
-        o.textContent = '[Group] ' + g.name;
+        o.textContent = L.group + ': ' + g.name;
         sel.appendChild(o);
       });
-      document.getElementById('ns-shares-list').innerHTML = shares.map(function(s){
+      document.getElementById('ns-shares-list').innerHTML = shares.length ? shares.map(function(s){
         var p = s.perm === 'write' ? L.write : L.read;
-        return '<div style="display:flex;justify-content:space-between;align-items:center;padding:.35rem .5rem;border:1px solid var(--border);border-radius:8px">' +
-          '<span>' + esc(s.target_name) + ' · ' + esc(p) + '</span>' +
+        return '<div class="share-row">' +
+          '<span>' + esc(s.target_name) + ' · <span class="muted">' + esc(p) + '</span></span>' +
           '<button type="button" class="btn-outline btn-sm" onclick="notesDeleteShare(\'' + esc(kind) + '\',\'' + esc(id) + '\',\'' + esc(s.id) + '\')">' + esc(L.remove) + '</button></div>';
-      }).join('');
+      }).join('') : '<div class="hint" style="padding:.4rem .55rem">' + esc(L.noShares) + '</div>';
     });
   };
   window.notesAddShare = function(e){
@@ -369,4 +437,36 @@
     });
     updatePreview();
   }
+
+  var ws = document.getElementById('ne-workspace');
+  if (ws) {
+    var saved = localStorage.getItem('mokka_notes_mode');
+    var mode = ws.dataset.defaultMode === 'preview' ? 'preview' : (saved || ws.dataset.defaultMode || 'split');
+    notesSetMode(mode, true);
+    window.addEventListener('resize', function(){
+      notesSetMode(ws.dataset.defaultMode === 'preview' ? 'preview' : (localStorage.getItem('mokka_notes_mode') || 'split'), true);
+    });
+  }
+
+  var search = document.getElementById('notes-search');
+  if (search) {
+    search.addEventListener('input', function(){
+      var q = search.value.trim().toLowerCase(), any = false;
+      document.querySelectorAll('#notes-cards .note-card').forEach(function(c){
+        var show = !q || (c.getAttribute('data-search') || '').indexOf(q) >= 0;
+        c.hidden = !show;
+        any = any || show;
+      });
+      var nm = document.querySelector('.notes-nomatch');
+      if (nm) nm.hidden = any;
+    });
+  }
+
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape') notesCloseModals();
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && document.activeElement === ta && ta && !ta.readOnly) {
+      if (e.key === 'b') { e.preventDefault(); notesInsert('**', '**'); }
+      if (e.key === 'i') { e.preventDefault(); notesInsert('*', '*'); }
+    }
+  });
 })();

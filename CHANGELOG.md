@@ -13,6 +13,37 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.33.0] - 2026-12-22
+### Changed
+- **crema (Aufgaben)**: Maske im Harbor-Stil überarbeitet:
+  - Seitenleiste mit Symbolen und Zählern; neue Listen über ein „+“ neben „Meine Listen“.
+  - Kopfbereich ohne Karte in der Karte; „Liste bearbeiten“ und „Liste löschen“ im ⋮-Menü.
+  - Filter und Suche greifen sofort, „Erledigte zeigen“ ist ein Schalter.
+  - Schnelleingabe behält den Fokus für die nächste Aufgabe.
+  - Fälligkeiten erscheinen als „Heute“/„Morgen“/Datum; Überfälliges ist rot markiert.
+  - In Sammelansichten wird die Liste jeder Aufgabe angezeigt.
+- **crema (Aufgaben)**: Detailbereich speichert automatisch, ohne Neuladen und ohne Speichern-Button:
+  - Eigenschaften (Liste, Priorität als Segment-Buttons, Fälligkeit, Zuständig, Tags) als kompakte Zeilen.
+  - Listenfarbe aus acht Farbpunkten der Palette statt des nativen Farbfelds.
+- **crema (Notizen)**: Maske überarbeitet:
+  - Die Ansicht füllt die Fensterhöhe, statt über den Rand hinauszulaufen.
+  - Werkzeugleiste in einer Zeile: Ansichtsschalter Bearbeiten/Geteilt/Vorschau (wird gemerkt); Anheften und Teilen als Symbole; Download, „In Dateien speichern“ und Löschen im ⋮-Menü.
+  - Formatleiste mit Symbolen; Überschriften und Listen setzen am Zeilenanfang an.
+  - Suchfeld in der Notizliste.
+  - Dialog statt `prompt()` beim Speichern in Dateien, mit verständlichen Fehlermeldungen.
+- **crema (Notizen)**: Die Vorschau stellt Aufzählungen, nummerierte Listen, Checklisten, Zitate, Trennlinien, Fett, Kursiv, Code und Bilder richtig dar. Server- und Browser-Renderer liefern dasselbe. Titel in der Liste erscheinen ohne „#“.
+- **crema**: Suchergebnisse im Stil des Dateibrowsers:
+  - Symbol bzw. Vorschaubild, Fundort als Link zum Ordner, Treffer-Markierungen.
+  - Ein Klick öffnet die Vorschau statt eines Downloads.
+- **crema**: Einstellungen in Tabs (Allgemein, Verbinden, API-Tokens, Info); nach dem Widerrufen eines Tokens bleibt der Tab offen.
+- **crema**: App-Umschalter mit eigenen Symbolen für Aufgaben und Notizen; die aktive App ist deutlich lesbar. Der Button in der Kopfleiste zeigt ein schlankes Raster-Symbol statt eines grauen Standard-Buttons.
+### Fixed
+- **crema (Photo Stream)**: Nach dem Neuladen erschienen Dateiliste und Fotostrom gleichzeitig.
+- **crema (Photo Stream)**: Die Jahresleiste liegt in der Inhaltskarte statt am Fensterrand; Ordner-Chips zeigen Symbole statt Emojis.
+- **crema**: Feste deutsche Texte in der englischen Oberfläche („Suche…“, „Farbe / Color“, „[Group]“, „Read/Write“) sind übersetzt.
+- **crema**: Prioritätsfarben und das bisher undefinierte Token `--ink` laufen jetzt über Theme-Tokens mit Werten für Hell und Dunkel.
+- **crema (Aufgaben)**: Listennamen mit Apostroph legten „Liste bearbeiten“ per JavaScript-Fehler lahm.
+
 ## [0.32.0] - 2026-12-22
 ### Security
 - **boiler (MCP)**: `drive_mkdir` prüft jetzt Schreibrechte am Elternordner. Bisher konnte jeder Zugriffstoken mit `drive:write` Ordner in fremden Ordnern und in Spaces ohne Mitgliedschaft anlegen.

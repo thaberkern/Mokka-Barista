@@ -145,8 +145,9 @@ function applyFilter(){
     if (!show) setSel(r, false);
     any = any || show;
   });
-  var nm = $('#file-area .fb-nomatch'); if (nm) nm.hidden = any || rows().length === 0;
-  var w = wrap(); if (w) w.hidden = !any && rows().length > 0;
+  var stream = getSavedViewForDir() === 'stream';
+  var nm = $('#file-area .fb-nomatch'); if (nm) nm.hidden = stream || any || rows().length === 0;
+  var w = wrap(); if (w) w.hidden = stream || (!any && rows().length > 0);
   syncSel();
 }
 function initArea(){ applyView(); applySort(); applyFilter(); syncSel(); }
@@ -1115,8 +1116,11 @@ function renderPsScrubber(){
   var old = root.querySelector('.ps-scrubber');
   if (old) old.remove();
   if (!psState.timeline || psState.timeline.length <= 1) return;
+  var rail = document.createElement('div');
+  rail.className = 'ps-scrubber';
   var nav = document.createElement('div');
-  nav.className = 'ps-scrubber';
+  nav.className = 'ps-scrub-inner';
+  rail.appendChild(nav);
   var seenYear = {};
   psState.timeline.forEach(function(b){
     var ym = b.year + '-' + String(b.month).padStart(2, '0');
@@ -1130,7 +1134,7 @@ function renderPsScrubber(){
     btn.onclick = function(){ psFetchPage({ reset: true, jumpMonth: ym }); };
     nav.appendChild(btn);
   });
-  root.appendChild(nav);
+  root.appendChild(rail);
 }
 
 function psOpenItem(item){
@@ -1142,6 +1146,7 @@ function psOpenItem(item){
   window.location.href = '/preview/' + encodeURIComponent(item.id) + '?path=' + encodeURIComponent(item.path);
 }
 
+var PS_FOLDER_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
 function renderPhotoStream(){
   var root = $('#photo-stream'); if (!root || root.hidden) return;
   var targetH = PS_HEIGHTS[psState.density] || 200;
@@ -1152,7 +1157,7 @@ function renderPhotoStream(){
   var html = '';
   if (!psState.recursive && psState.subfolders.length) {
     html += '<div class="ps-subfolders">' + psState.subfolders.map(function(sf){
-      return '<a class="ps-folder-chip" href="' + psBrowseHref(sf.path) + '">📁 ' + esc(sf.name) + '</a>';
+      return '<a class="ps-folder-chip" href="' + psBrowseHref(sf.path) + '">' + PS_FOLDER_SVG + '<span>' + esc(sf.name) + '</span></a>';
     }).join('') + '</div>';
   }
   if (psState.otherFiles > 0) {

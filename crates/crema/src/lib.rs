@@ -1185,7 +1185,7 @@ async fn settings_delete_token(
         .header(header::AUTHORIZATION, &auth_hdr)
         .send()
         .await;
-    Redirect::to("/settings").into_response()
+    Redirect::to("/settings#tokens").into_response()
 }
 
 async fn action_create_space(

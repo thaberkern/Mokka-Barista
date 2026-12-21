@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod browser;
+pub(crate) mod icons;
 pub mod notes;
 pub mod tasks;
 pub use browser::render_trash_html;
@@ -212,6 +213,21 @@ code, pre, kbd { font-family: var(--font-mono); }
 .nav-item.active { background: var(--side-active); color: var(--side-active-text); font-weight: 500; }
 .side .icon-btn { color: var(--side-muted); }
 .side .icon-btn:hover { background: var(--side-hover); border-color: transparent; color: var(--side-text); }
+/* Sidebar of the Tasks and Notes apps */
+.nav-label-row { display: flex; align-items: center; justify-content: space-between; padding-right: .35rem; }
+.side .icon-btn.nav-add { width: 24px; height: 24px; padding: 0; border-radius: 6px; }
+.nav-item .nav-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nav-empty { padding: .3rem .75rem .5rem; font-size: .8rem; color: var(--side-muted); opacity: .75; }
+.tasks-badge {
+  margin-left: auto; min-width: 20px; text-align: center;
+  font-size: .72rem; font-weight: 600; padding: .05rem .4rem; border-radius: 999px;
+  background: rgb(255 255 255 / 0.1); color: var(--side-text);
+  font-variant-numeric: tabular-nums;
+}
+.nav-item.active .tasks-badge { background: var(--accent); color: var(--accent-fg); }
+.tasks-badge.overdue { background: var(--neg); color: #fff; }
+.tasks-dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; flex-shrink: 0; margin: 0 3px; }
+.tasks-dot.lg { width: 12px; height: 12px; margin: 0; }
 .nav-sep { border: 0; border-top: 1px solid rgb(255 255 255 / 0.1); margin: .4rem .75rem; }
 .nav-label {
   padding: .5rem .75rem .25rem;
@@ -420,10 +436,11 @@ code, pre, kbd { font-family: var(--font-mono); }
 .app-tile {
   display: flex; flex-direction: column; align-items: center; gap: .35rem;
   padding: .6rem .35rem; border-radius: 10px; text-decoration: none;
-  color: var(--ink); font-size: .78rem; font-weight: 500; text-align: center;
+  color: var(--foreground); font-size: .78rem; font-weight: 500; text-align: center;
 }
 .app-tile:hover { background: var(--surface-2); text-decoration: none; }
-.app-tile.active { background: var(--accent-soft, var(--surface-2)); color: var(--accent); font-weight: 600; }
+.app-tile.active { background: var(--accent-soft, var(--surface-2)); color: var(--accent-text); font-weight: 600; }
+.app-tile.active .app-tile-ic { background: var(--accent); color: var(--accent-fg); }
 .app-tile-ic {
   width: 36px; height: 36px; border-radius: 10px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -446,6 +463,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 .group-app-label { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; }
 @media (display-mode: standalone) { .app-switcher { display: none; } }
 .is-standalone .app-switcher { display: none; }
+#app-switcher-btn[aria-expanded="true"] { background: var(--hover); color: var(--foreground); }
 .menu-item {
   display: flex;
   align-items: center;
@@ -1052,16 +1070,16 @@ const MOON_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const MONITOR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>"##;
 const SIDEBAR_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>"##;
 
-const APP_GRID_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>"##;
+const APP_GRID_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>"##;
 
 const GLOBE_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>"##;
 
-fn app_icon_svg(icon: &str) -> &'static str {
+fn app_icon_svg(icon: &str) -> String {
     match icon {
-        "folder" => NAV_FOLDER_ICON_SVG,
-        "code" => CODE_ICON_SVG,
-        "notes" | "tasks" => EDIT_ICON_SVG,
-        _ => GLOBE_ICON_SVG,
+        "folder" => NAV_FOLDER_ICON_SVG.to_string(),
+        "code" => CODE_ICON_SVG.to_string(),
+        "tasks" | "notes" => icons::icon(icon),
+        _ => GLOBE_ICON_SVG.to_string(),
     }
 }
 
@@ -1347,7 +1365,7 @@ fn shell_page_with_app(
             }
             format!(
                 "<div class=\"menu-wrap app-switcher\">\
-                   <button type=\"button\" id=\"app-switcher-btn\" class=\"top-icon\" onclick=\"toggleAppMenu(event)\" title=\"Apps\" aria-label=\"Apps\" aria-haspopup=\"true\" aria-expanded=\"false\">{APP_GRID_ICON_SVG}</button>\
+                   <button type=\"button\" id=\"app-switcher-btn\" class=\"icon-btn\" onclick=\"toggleAppMenu(event)\" title=\"Apps\" aria-label=\"Apps\" aria-haspopup=\"true\" aria-expanded=\"false\">{APP_GRID_ICON_SVG}</button>\
                    <div id=\"app-switcher-menu\" class=\"dropdown-menu app-menu\" role=\"menu\">{tiles}</div>\
                  </div>"
             )
@@ -3278,8 +3296,8 @@ pub fn render_search_html(
         Lang::En => ("All", "Filename", "Content", "Image text", "Image content"),
     };
     let chip = |s: &str, lbl: &str| {
-        let active = if scope == s { " style=\"background:var(--accent);color:#fff;border-color:var(--accent)\"" } else { "" };
-        format!("<a class=\"chip-action\"{active} href=\"/?q={q_enc}&scope={s}\">{lbl}</a>")
+        let active = if scope == s { " active\" aria-current=\"true" } else { "" };
+        format!("<a class=\"chip-action{active}\" href=\"/?q={q_enc}&scope={s}\">{lbl}</a>")
     };
     let chips = if similar_mode {
         String::new()
@@ -3290,7 +3308,7 @@ pub fn render_search_html(
             String::new()
         };
         format!(
-            "<div style=\"display:flex;gap:.4rem;flex-wrap:wrap;margin:.6rem 0 1rem\">{}{}{}{}{}</div>",
+            "<div class=\"search-scopes\">{}{}{}{}{}</div>",
             chip("all", lbl_all),
             chip("name", lbl_name),
             chip("content", lbl_content),
@@ -3317,45 +3335,82 @@ pub fn render_search_html(
                 _ => None,
             };
             if let Some(l) = label {
-                badges.push_str(&format!(
-                    " <span class=\"chip-action\" style=\"font-size:.7rem;padding:.1rem .4rem\">{l}</span>"
-                ));
+                badges.push_str(&format!("<span class=\"match-badge\">{l}</span>"));
             }
         }
         let snip_html = hit
             .snippet
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| {
-                format!(
-                    "<div class=\"muted\" style=\"font-size:.82rem;margin-top:.2rem\">{}</div>",
-                    render_snippet_html(s)
-                )
-            })
+            .map(|s| format!("<span class=\"s-snippet\">{}</span>", render_snippet_html(s)))
             .unwrap_or_default();
-        let thumb = if is_image_name(&hit.name) {
+        let type_ic = browser::type_icon(&hit.name, false);
+        let icon_html = if is_image_name(&hit.name) {
             format!(
-                "<img class=\"thumb-sm\" src=\"/api/thumbnails/{}?path={}&etag=latest\" alt=\"\" loading=\"lazy\" style=\"margin-right:.45rem;vertical-align:middle\"/>",
+                "<img class=\"thumb-sm\" src=\"/api/thumbnails/{}?path={}&amp;etag=latest\" alt=\"\" loading=\"lazy\" \
+                   onerror=\"this.hidden=true;this.nextElementSibling.hidden=false\"/><span class=\"ico-fallback\" hidden>{type_ic}</span>",
                 urlencoding::encode(&hit.node_id),
                 urlencoding::encode(&hit.path),
             )
         } else {
-            String::new()
+            type_ic
+        };
+        let parent = match hit.path.rfind('/') {
+            Some(0) | None => "/".to_string(),
+            Some(i) => hit.path[..i].to_string(),
+        };
+        let location = if parent == "/" {
+            browser_text(lang, "personal_files").to_string()
+        } else {
+            format_display_path(&parent, spaces)
         };
         rows.push_str(&format!(
-            "<tr><td>{thumb}<a href=\"/api/download?path={}\">{name_esc}</a>{badges}{snip_html}</td><td class=\"muted\">{path_esc}</td><td class=\"nowrap\">{}</td></tr>",
-            urlencoding::encode(&hit.path), format_size(hit.size)
+            "<div class=\"t-row s-row\">\
+               <div class=\"t-name\"><span class=\"f-icon\">{icon_html}</span>\
+                 <span class=\"f-text\">\
+                   <a class=\"f-title s-title\" href=\"/preview/{}?path={}\" title=\"{path_esc}\">{name_esc}</a>\
+                   <span class=\"t-sub\"><a class=\"s-loc\" href=\"{}\">{}</a>{badges}</span>{snip_html}\
+                 </span></div>\
+               <div class=\"t-size\">{}</div>\
+             </div>",
+            urlencoding::encode(&hit.node_id),
+            urlencoding::encode(&hit.path),
+            browse_href(&parent),
+            html_escape(&location),
+            format_size(hit.size)
         ));
     }
-    if rows.is_empty() {
-        rows.push_str(&format!("<tr><td colspan=\"3\" class=\"muted\">{}</td></tr>", txt.no_results));
-    }
+    let list = if rows.is_empty() {
+        format!(
+            "<div class=\"fb-empty\"><div class=\"fb-empty-icon\">{SEARCH_ICON_SVG}</div><h3>{}</h3><p>{}</p></div>",
+            txt.no_results,
+            match lang {
+                Lang::De => "Probiere einen anderen Suchbegriff oder einen anderen Bereich.",
+                Lang::En => "Try another search term or scope.",
+            }
+        )
+    } else {
+        format!(
+            "<div class=\"t-list\"><div class=\"t-row s-row t-head\"><div>{}</div><div>{}</div></div>{rows}</div>",
+            txt.col_name, txt.col_size
+        )
+    };
     let body = format!(
-        "<p><a class=\"chip-action\" href=\"/\">&larr; {}</a></p>\
-        <h2>{} &ldquo;{q_esc}&rdquo; ({})</h2>\
-        {chips}\
-        <table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
-        txt.back_to_browser, txt.search_results_for, res.total, txt.col_name, txt.col_path, txt.col_size
+        "<div class=\"search-head\">\
+           <a class=\"back-link\" href=\"/\">&larr; {}</a>\
+           <h1>{} &ldquo;{q_esc}&rdquo;</h1>\
+           <p class=\"muted\">{}</p>\
+         </div>\
+         {chips}\
+         {list}",
+        txt.back_to_browser,
+        txt.search_results_for,
+        match (lang, res.total) {
+            (Lang::De, 1) => "1 Treffer".to_string(),
+            (Lang::De, n) => format!("{n} Treffer"),
+            (Lang::En, 1) => "1 result".to_string(),
+            (Lang::En, n) => format!("{n} results"),
+        }
     );
     shell_page(txt.search_title, Some(me), spaces, lang, "files", &body)
 }
@@ -3921,12 +3976,41 @@ markChoices('data-view-choice', localStorage.getItem('mokka_view_mode') || 'list
         String::new()
     };
 
+    // Client-side tabs: the page stays one form-free GET; the hash remembers the tab.
+    let (l_general, l_clients, l_tokens, l_about) = match lang {
+        Lang::De => ("Allgemein", "Verbinden", "API-Tokens", "Info"),
+        Lang::En => ("General", "Connect", "API tokens", "About"),
+    };
+    let tab_btn = |key: &str, label: &str| {
+        format!("<a class=\"tab\" href=\"#{key}\" data-settings-tab=\"{key}\" role=\"tab\">{label}</a>")
+    };
+    let tokens_tab = if mcp_section.is_empty() { String::new() } else { tab_btn("tokens", l_tokens) };
+    let start_tab = if created_token.is_some() { "tokens" } else { "general" };
     let body = format!(
         "<div class=\"page-wrap\">\
            <div class=\"page-head\"><h1>{}</h1><p class=\"muted\">{}</p></div>\
-           {appearance}{language}{file_list}{connect}{mcp_section}{about}\
-         </div>{script}",
-        txt.settings_title, txt.settings_subtitle,
+           <nav class=\"tabs settings-tabs\" role=\"tablist\">{}{}{tokens_tab}{}</nav>\
+           <div data-settings-pane=\"general\">{appearance}{language}{file_list}</div>\
+           <div data-settings-pane=\"connect\">{connect}</div>\
+           <div data-settings-pane=\"tokens\">{mcp_section}</div>\
+           <div data-settings-pane=\"about\">{about}</div>\
+         </div>{script}\
+         <script>(function(){{\
+           var tabs=document.querySelectorAll('[data-settings-tab]');\
+           function show(k){{\
+             if(!document.querySelector('[data-settings-tab=\"'+k+'\"]'))k='general';\
+             tabs.forEach(function(t){{var on=t.dataset.settingsTab===k;t.classList.toggle('active',on);t.setAttribute('aria-selected',on?'true':'false');}});\
+             document.querySelectorAll('[data-settings-pane]').forEach(function(p){{p.hidden=p.dataset.settingsPane!==k;}});\
+           }}\
+           tabs.forEach(function(t){{t.addEventListener('click',function(e){{e.preventDefault();history.replaceState(null,'','#'+t.dataset.settingsTab);show(t.dataset.settingsTab);}});}});\
+           window.addEventListener('hashchange',function(){{show((location.hash||'').slice(1));}});\
+           show((location.hash||'').slice(1)||'{start_tab}');\
+         }})();</script>",
+        txt.settings_title,
+        txt.settings_subtitle,
+        tab_btn("general", l_general),
+        tab_btn("connect", l_clients),
+        tab_btn("about", l_about),
     );
     shell_page(txt.settings_title, Some(me), spaces, lang, "settings", &body)
 }
