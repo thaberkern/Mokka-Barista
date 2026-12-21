@@ -56,6 +56,7 @@ async fn notes_crud_fts5_locking_shares_assets_trash_export_and_mcp_work() {
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage
@@ -228,6 +229,37 @@ async fn notes_crud_fts5_locking_shares_assets_trash_export_and_mcp_work() {
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(exp["path"], "/exported-trip.md");
     assert!(rx.try_recv().is_ok());
+
+    // Exporting onto a file of another user (here: the admin's, in the
+    // shared root folder) is refused and leaves the file untouched.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::put("/dav/admin-plan.md")
+                .header(header::AUTHORIZATION, &admin)
+                .body(Body::from("admin content"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    for target in ["/admin-plan.md", "/admin-plan", "//.trash/x.md"] {
+        let (st, _) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/notes/{note_id}/export-drive"),
+            &alice,
+            Some(json!({ "path": target })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "export to {target}");
+    }
+    let res = app
+        .clone()
+        .oneshot(Request::get("/dav/admin-plan.md").header(header::AUTHORIZATION, &admin).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"admin content");
 
     // MCP notes_* tools with notes:read + notes:write PAT
     let (st, pat) = json_call(

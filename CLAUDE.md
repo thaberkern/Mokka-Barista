@@ -38,7 +38,7 @@ Stack: `docker compose up --build`, validate with `docker compose config --quiet
 
 ### boiler auth model
 
-`auth::require_auth` (axum middleware over the whole router) accepts, in order: the static `Bearer AUTH_TOKEN` (service-to-service, maps to the `admin` user), Basic auth against the `users` table (Argon2id), or the env `AUTH_USER`/`AUTH_PASS` fallback. Handlers read the resulting `AuthContext` from request extensions and must call `Storage::check_node_access` for permission checks. Exempt paths: `/healthz`, `/status.php`, `/wopi/*`.
+`auth::require_auth` (axum middleware over the whole router) accepts, in order: the static `Bearer AUTH_TOKEN` (service-to-service, maps to the `admin` user), Basic auth against the `users` table (Argon2id), or the env `AUTH_USER`/`AUTH_PASS` fallback. Handlers read the resulting `AuthContext` from request extensions and must call `Storage::check_node_access` for permission checks. For anything that creates or replaces a path (PUT, MKCOL, MOVE/COPY destination, MCP writes, exports) use `Storage::can_write_target`, which checks the existing node or, for a new one, its parent. Exempt paths: `/healthz`, `/status.php`, `/wopi/*`.
 
 ### Paths and Spaces
 

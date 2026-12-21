@@ -9,6 +9,9 @@ pub struct Config {
     pub public_boiler_url: String,
     /// Optional external documentation URL shown in Settings and profile menu (empty disables it).
     pub docs_url: Option<String>,
+    /// Trust `X-Forwarded-For` / `X-Real-IP` for the client address. Only set
+    /// this when crema is reachable solely through a reverse proxy.
+    pub trust_proxy_headers: bool,
 }
 
 impl Config {
@@ -35,6 +38,9 @@ impl Config {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "http://localhost:8080".to_string()),
             docs_url,
+            trust_proxy_headers: std::env::var("TRUST_PROXY_HEADERS")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"))
+                .unwrap_or(false),
         }
     }
 }

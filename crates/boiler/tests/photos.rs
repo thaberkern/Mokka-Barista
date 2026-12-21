@@ -61,6 +61,7 @@ async fn photo_stream_pagination_recursive_jump_month_timeline_and_auth_work() {
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage

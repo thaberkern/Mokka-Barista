@@ -632,9 +632,34 @@ struct BoilerLoginResponse {
     token: String,
 }
 
+type Peer = Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
+
+/// The browser's address for boiler's login rate limit. Headers set by the
+/// client are only believed with `TRUST_PROXY_HEADERS` (crema behind a
+/// reverse proxy): then the right-most `X-Forwarded-For` entry, the one the
+/// proxy appended, counts.
+fn client_ip(state: &AppState, headers: &HeaderMap, peer: &Peer) -> Option<String> {
+    if state.config.trust_proxy_headers {
+        let forwarded = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').map(str::trim).find_map(|s| s.parse::<std::net::IpAddr>().ok()))
+            .or_else(|| {
+                headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse().ok())
+            });
+        if let Some(ip) = forwarded {
+            return Some(ip.to_string());
+        }
+    }
+    peer.as_ref().map(|p| p.0.0.ip().to_string())
+}
+
 async fn create_boiler_session(
     state: &AppState,
-    headers_map: &HeaderMap,
+    client_ip: Option<String>,
     username: &str,
     password: &str,
 ) -> Result<String, StatusCode> {
@@ -643,11 +668,11 @@ async fn create_boiler_session(
         "username": username.trim(),
         "password": password,
     }));
-    if let Some(xff) = headers_map.get("x-forwarded-for") {
-        req = req.header("x-forwarded-for", xff.clone());
-    }
-    if let Some(xri) = headers_map.get("x-real-ip") {
-        req = req.header("x-real-ip", xri.clone());
+    // boiler only believes the address together with the service token.
+    if let Some(ip) = client_ip {
+        req = req
+            .header("x-mokka-client-ip", ip)
+            .header("x-mokka-proxy-token", &state.config.boiler_auth_token);
     }
     match req.send().await {
         Ok(r) if r.status().is_success() => {
@@ -673,10 +698,12 @@ async fn create_boiler_session(
 async fn login_submit(
     State(state): State<AppState>,
     headers_map: HeaderMap,
+    peer: Peer,
     Form(form): Form<LoginForm>,
 ) -> Response {
     let next = sanitize_next(form.next.as_deref());
-    match create_boiler_session(&state, &headers_map, &form.username, &form.password).await {
+    let ip = client_ip(&state, &headers_map, &peer);
+    match create_boiler_session(&state, ip, &form.username, &form.password).await {
         Ok(token) => {
             let mut res = Redirect::to(&next).into_response();
             let secure = is_https_request(&state, &headers_map);
@@ -895,6 +922,7 @@ async fn profile_update_name(
 async fn profile_change_password(
     State(state): State<AppState>,
     headers_map: HeaderMap,
+    peer: Peer,
     Form(form): Form<ProfilePasswordForm>,
 ) -> Response {
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
@@ -924,7 +952,7 @@ async fn profile_change_password(
     match resp {
         Ok(r) if r.status().is_success() => {
             let mut res = redirect_with_status("/profile", "pw_ok");
-            let new_val = match create_boiler_session(&state, &headers_map, &me.username, &form.new_password).await {
+            let new_val = match create_boiler_session(&state, client_ip(&state, &headers_map, &peer), &me.username, &form.new_password).await {
                 Ok(tok) => tok,
                 Err(_) => STANDARD.encode(format!("{}:{}", me.username, form.new_password)),
             };

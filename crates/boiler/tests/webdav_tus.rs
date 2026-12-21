@@ -29,6 +29,7 @@ fn test_app() -> (
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage
@@ -1057,6 +1058,7 @@ async fn own_avatar_can_be_uploaded_and_removed() {
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage.ensure_seed_admin("admin", "secret").unwrap();
@@ -1358,6 +1360,7 @@ async fn admin_overview_user_lifecycle_and_lockout_protection() {
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage.ensure_seed_admin("admin", "secret").unwrap();

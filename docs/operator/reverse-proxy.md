@@ -15,6 +15,20 @@ COLLABORA_SSL_TERMINATION=true
 COLLABORA_FRAME_ANCESTORS=https://cloud.example.com
 ```
 
+## Client addresses and the login rate limit
+
+`boiler` counts failed logins per client address and username (10 per 5 minutes). Behind a reverse proxy every request seems to come from the proxy, so tell the services to take the address from the proxy's headers instead:
+
+```bash
+# .env
+CREMA_TRUST_PROXY_HEADERS=true    # web UI behind the proxy
+BOILER_TRUST_PROXY_HEADERS=true   # only if boiler is reachable solely through the proxy
+```
+
+With this setting the **right-most** `X-Forwarded-For` entry counts: the one your proxy appended. Caddy, Traefik and the Nginx examples below all append the client address. Leave the setting off while a port is published directly (as `8080` and `3001` are in the default `compose.yaml`): a client could then forge the header and get a fresh budget for every attempt. In that case, bind the published ports to `127.0.0.1` (for example `"127.0.0.1:8080:8080"`) so only the proxy can reach them.
+
+Logins through the web UI are not affected by `boiler`'s setting: `crema` passes the browser's address to `boiler` in its own header, authenticated with the service token.
+
 ## Caddy
 
 Caddy automatically obtains Let's Encrypt certificates and handles WebSockets and streaming uploads out of the box:

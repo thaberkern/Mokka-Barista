@@ -6,7 +6,8 @@
 - User passwords are stored using **Argon2id** hashes in SQLite (verified on blocking worker threads so async request handling is never stalled).
 - `AUTH_USER` / `AUTH_PASS` only seed the initial admin account on first start — once changed in the Web UI, the old seed password is immediately rejected (no environment fallback).
 - **Server-side sessions:** Browser logins via `crema` issue 256-bit random session tokens (`mb_ses_…`) stored exclusively as **SHA-256 hashes** in SQLite (`30`-day TTL). Cookies are set with `HttpOnly; SameSite=Lax` and automatically include `Secure` behind HTTPS (`X-Forwarded-Proto: https` or `PUBLIC_BOILER_URL=https://…`). Logging out or changing/resetting a password revokes sessions server-side immediately.
-- **Login rate limiting:** `boiler` enforces a sliding-window limit of **10 failed login attempts per 5 minutes** per client IP + username, returning `429 Too Many Requests` with a `Retry-After` header.
+- **Login rate limiting:** `boiler` enforces a sliding-window limit of **10 failed login attempts per 5 minutes** per client IP + username, returning `429 Too Many Requests` with a `Retry-After` header. The client IP is the TCP peer address; `X-Forwarded-For` is only used with `TRUST_PROXY_HEADERS=true` (see [Reverse Proxy](./reverse-proxy.md#client-addresses-and-the-login-rate-limit)).
+- **Write targets:** Creating, moving, copying or exporting into Drive (WebDAV, MCP tools, notes export) requires write access to the existing target or, for a new item, to its parent folder.
 
 ## Network Exposure & Containers
 

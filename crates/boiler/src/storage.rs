@@ -3063,6 +3063,40 @@ impl Storage {
         Ok(())
     }
 
+    /// Whether the user may write to `raw_path` as a target: create it
+    /// (write access on the parent folder) or replace it (write access on the
+    /// existing node). Personal files share the root folder, so creating
+    /// directly under `/` is allowed, the same as for WebDAV `MKCOL`/`PUT`.
+    /// A missing parent counts as allowed: the write itself then fails.
+    pub fn can_write_target(
+        &self,
+        raw_path: &str,
+        user_id: &str,
+        role: UserRole,
+    ) -> Result<bool, StorageError> {
+        let path = normalize_path(raw_path)?;
+        if role == UserRole::Admin {
+            return Ok(true);
+        }
+        if path == "/" {
+            return Ok(false);
+        }
+        match self.get_node(&path) {
+            Ok(existing) => return self.check_node_access(&existing.id, user_id, role, true),
+            Err(StorageError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let (parent, _) = split_parent(&path);
+        if parent == "/" {
+            return Ok(true);
+        }
+        match self.get_node(&parent) {
+            Ok(p) => self.check_node_access(&p.id, user_id, role, true),
+            Err(StorageError::NotFound(_)) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn check_node_access(
         &self,
         node_id: &str,

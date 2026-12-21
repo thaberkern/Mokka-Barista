@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -110,23 +111,44 @@ impl LoginRateLimiter {
     }
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
-            return first.to_string();
-        }
-    }
-    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let t = xri.trim();
-        if !t.is_empty() {
-            return t.to_string();
-        }
-    }
-    "direct".to_string()
+/// crema logs users in on their behalf; it passes the browser's address in
+/// this header together with the service token in [`PROXY_TOKEN_HEADER`].
+pub const CLIENT_IP_HEADER: &str = "x-mokka-client-ip";
+pub const PROXY_TOKEN_HEADER: &str = "x-mokka-proxy-token";
+
+fn header_ip(headers: &HeaderMap, name: &str) -> Option<std::net::IpAddr> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
-fn rate_key(headers: &HeaderMap, username: &str) -> String {
-    format!("{}:{}", client_ip(headers), username.trim().to_ascii_lowercase())
+/// The address failed logins are counted against. Client-supplied headers
+/// are only believed when they come from a trusted source, so an attacker
+/// cannot pick a fresh address for every attempt:
+/// 1. crema's `x-mokka-client-ip`, if it carries the service token;
+/// 2. with `TRUST_PROXY_HEADERS`, the right-most `X-Forwarded-For` entry
+///    (the one the proxy in front of boiler appended) or `X-Real-IP`;
+/// 3. otherwise the TCP peer address.
+pub fn client_ip(config: &crate::config::Config, headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    let vouched = headers
+        .get(PROXY_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| !config.auth_token.is_empty() && constant_time_eq(t.as_bytes(), config.auth_token.as_bytes()));
+    if let Some(ip) = header_ip(headers, CLIENT_IP_HEADER).filter(|_| vouched) {
+        return ip.to_string();
+    }
+    if config.trust_proxy_headers {
+        let forwarded = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').map(str::trim).find_map(|s| s.parse::<std::net::IpAddr>().ok()));
+        if let Some(ip) = forwarded.or_else(|| header_ip(headers, "x-real-ip")) {
+            return ip.to_string();
+        }
+    }
+    peer.map(|p| p.ip().to_string()).unwrap_or_else(|| "unknown".to_string())
+}
+
+fn rate_key(config: &crate::config::Config, headers: &HeaderMap, peer: Option<SocketAddr>, username: &str) -> String {
+    format!("{}:{}", client_ip(config, headers, peer), username.trim().to_ascii_lowercase())
 }
 
 fn too_many_requests(retry_after: u64) -> Response {
@@ -140,9 +162,11 @@ fn too_many_requests(retry_after: u64) -> Response {
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     Json(req): Json<LoginRequest>,
 ) -> Response {
-    let key = rate_key(&headers, &req.username);
+    let peer = connect.map(|c| c.0.0);
+    let key = rate_key(&state.config, &headers, peer, &req.username);
     if let Err(retry_after) = LoginRateLimiter::global().check(&key) {
         return too_many_requests(retry_after);
     }
@@ -233,7 +257,8 @@ pub async fn require_auth(
             if let Ok(decoded) = STANDARD.decode(encoded.trim()) {
                 if let Ok(creds) = String::from_utf8(decoded) {
                     if let Some((user, pass)) = creds.split_once(':') {
-                        let key = rate_key(req.headers(), user);
+                        let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+                        let key = rate_key(&state.config, req.headers(), peer, user);
                         if let Err(retry_after) = LoginRateLimiter::global().check(&key) {
                             return too_many_requests(retry_after);
                         }

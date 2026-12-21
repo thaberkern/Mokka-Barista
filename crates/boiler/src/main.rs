@@ -93,7 +93,8 @@ async fn main() {
         .expect("failed to bind boiler listener");
 
     println!("{} v{} listening on {}", info.name, info.version, bind_addr);
-    axum::serve(listener, app)
+    // The peer address feeds the login rate limit (see auth::client_ip).
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .expect("boiler server failed");
 }

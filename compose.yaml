@@ -16,6 +16,8 @@ services:
       GRADER_URL: ${GRADER_URL:-http://grader:8083}
       # Adresse, unter der Collabora boiler erreicht (WOPISrc)
       WOPI_SRC_URL: http://boiler:8080
+      # Nur auf true setzen, wenn boiler ausschließlich hinter einem Reverse-Proxy erreichbar ist
+      TRUST_PROXY_HEADERS: ${BOILER_TRUST_PROXY_HEADERS:-false}
       WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
       # Service-Token für crema/ristretto/cupping; muss zu deren BOILER_AUTH_TOKEN passen
       AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
@@ -51,6 +53,8 @@ services:
       CUPPING_URL: http://cupping:8082
       BOILER_AUTH_TOKEN: ${AUTH_TOKEN:-dev-token}
       PUBLIC_BOILER_URL: ${PUBLIC_BOILER_URL:-http://localhost:8080}
+      # Nur auf true setzen, wenn crema ausschließlich hinter einem Reverse-Proxy erreichbar ist
+      TRUST_PROXY_HEADERS: ${CREMA_TRUST_PROXY_HEADERS:-false}
     ports:
       - "3001:3001"
     healthcheck:

@@ -1125,18 +1125,21 @@ pub async fn export_note_to_drive(
     if !dst.ends_with(".md") {
         dst.push_str(".md");
     }
-    if let Some(parent) = dst.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }) {
-        if parent != "/" {
-            if let Ok(pnode) = state.storage.get_node(parent) {
-                if !state
-                    .storage
-                    .check_node_access(&pnode.id, &auth.user_id, auth.role, true)
-                    .unwrap_or(false)
-                {
-                    return (StatusCode::FORBIDDEN, "No write access to target Drive folder").into_response();
-                }
-            }
+    // The target may already exist (and belong to someone else): check the
+    // file itself, otherwise its folder.
+    match crate::storage::normalize_path(&dst) {
+        Ok(p) if crate::storage::is_trash_path(&p) => {
+            return (StatusCode::FORBIDDEN, "Target is in the trash").into_response();
         }
+        Ok(_) => {}
+        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid target path").into_response(),
+    }
+    match state.storage.can_write_target(&dst, &auth.user_id, auth.role) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (StatusCode::FORBIDDEN, "No write access to the target in Drive").into_response();
+        }
+        Err(e) => return map_err(e),
     }
     match state
         .storage

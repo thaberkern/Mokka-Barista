@@ -171,8 +171,21 @@ impl McpAppProvider for DriveMcpProvider {
     }
 }
 
+/// Write access to `path` as a target: the existing node, or the parent
+/// folder when `path` does not exist yet.
+fn require_write_target(ctx: &McpContext, path: &str) -> Result<(), McpError> {
+    match ctx.state.storage.can_write_target(path, &ctx.user.id, ctx.user.role) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(McpError::with_target("Write access denied", path)),
+        Err(e) => Err(McpError::with_target(format!("Access check failed: {e:?}"), path)),
+    }
+}
+
 fn check_not_trash(path: &str) -> Result<(), McpError> {
-    if path == TRASH_ROOT || path.starts_with(&format!("{TRASH_ROOT}/")) {
+    // Compare the normalized path: "//.trash/x" or "/./.trash" name the trash too.
+    let normalized = crate::storage::normalize_path(path)
+        .map_err(|_| McpError::with_target("Invalid path", path))?;
+    if crate::storage::is_trash_path(&normalized) {
         return Err(McpError::with_target("Access to trash is not permitted via MCP", path));
     }
     Ok(())
@@ -579,34 +592,14 @@ fn tool_write_file(ctx: &McpContext, args: Value) -> Result<McpToolResult, McpEr
     let overwrite = args.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(true);
     let if_match = args.get("if_match").and_then(|v| v.as_str());
 
+    require_write_target(ctx, path)?;
     if let Ok(existing) = ctx.state.storage.get_node(path) {
-        if !ctx
-            .state
-            .storage
-            .check_node_access(&existing.id, &ctx.user.id, ctx.user.role, true)
-            .unwrap_or(false)
-        {
-            return Err(McpError::with_target("Write access denied", path));
-        }
         if !overwrite {
             return Err(McpError::with_target("File already exists and overwrite=false", path));
         }
         if let Some(expected) = if_match {
             if existing.etag != expected {
                 return Err(McpError::with_target("ETag mismatch (if_match failed)", path));
-            }
-        }
-    } else if let Some(parent) = path.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }) {
-        if parent != "/" {
-            if let Ok(pnode) = ctx.state.storage.get_node(parent) {
-                if !ctx
-                    .state
-                    .storage
-                    .check_node_access(&pnode.id, &ctx.user.id, ctx.user.role, true)
-                    .unwrap_or(false)
-                {
-                    return Err(McpError::with_target("Write access denied on parent directory", path));
-                }
             }
         }
     }
@@ -641,6 +634,7 @@ fn tool_mkdir(ctx: &McpContext, args: Value) -> Result<McpToolResult, McpError> 
         .and_then(|v| v.as_str())
         .ok_or_else(|| McpError::new("Missing required parameter 'path'"))?;
     check_not_trash(path)?;
+    require_write_target(ctx, path)?;
     let node = ctx
         .state
         .storage
@@ -678,16 +672,7 @@ fn tool_move(ctx: &McpContext, args: Value) -> Result<McpToolResult, McpError> {
     {
         return Err(McpError::with_target("Write access denied on source", src));
     }
-    if let Ok(dst_node) = ctx.state.storage.get_node(dst) {
-        if !ctx
-            .state
-            .storage
-            .check_node_access(&dst_node.id, &ctx.user.id, ctx.user.role, true)
-            .unwrap_or(false)
-        {
-            return Err(McpError::with_target("Write access denied on destination", dst));
-        }
-    }
+    require_write_target(ctx, dst)?;
 
     let (moved, _) = ctx
         .state

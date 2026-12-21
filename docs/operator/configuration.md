@@ -18,6 +18,7 @@ All services are configured via environment variables in `.env` (loaded automati
 | `WOPI_SECRET` | — | HMAC secret for signing WOPI access tokens. |
 | `WOPI_SRC_URL` | `http://boiler:8080` | Base URL that Collabora uses to reach `boiler`'s `/wopi/files/*` endpoints. |
 | `MCP_AUDIT_RETENTION_DAYS` | `90` | Days to keep entries in `mcp_audit_log` before automatic cleanup. |
+| `TRUST_PROXY_HEADERS` | `false` | Take the client address for the login rate limit from `X-Forwarded-For` (right-most entry) or `X-Real-IP`. Enable **only** if `boiler` is reachable solely through your reverse proxy; otherwise clients can forge these headers. In `compose.yaml`: `BOILER_TRUST_PROXY_HEADERS`. See [Reverse Proxy](./reverse-proxy.md#client-addresses-and-the-login-rate-limit). |
 
 ## `crema` (Web UI)
 
@@ -30,6 +31,7 @@ All services are configured via environment variables in `.env` (loaded automati
 | `RISTRETTO_URL` | `http://ristretto:8081` | Internal thumbnailer URL. |
 | `CUPPING_URL` | `http://cupping:8082` | Internal search service URL. |
 | `DOCS_URL` | `https://thaberkern.github.io/Mokka-Barista/` | External documentation link shown in Settings and the profile menu. Set to an empty string (`DOCS_URL=`) to hide the link. |
+| `TRUST_PROXY_HEADERS` | `false` | Same as for `boiler`, for browser logins through the web UI: `crema` passes the browser's address to `boiler`, authenticated with `BOILER_AUTH_TOKEN`. Enable when `crema` sits behind your reverse proxy. In `compose.yaml`: `CREMA_TRUST_PROXY_HEADERS`. |
 
 ## `cupping` (Full-Text Search & Content Indexing)
 

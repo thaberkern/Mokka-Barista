@@ -20,7 +20,8 @@ async fn main() {
         .expect("failed to bind crema listener");
 
     println!("{} v{} listening on {}", info.name, info.version, bind_addr);
-    axum::serve(listener, app)
+    // The peer address is passed on to boiler for the login rate limit.
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .expect("crema server failed");
 }

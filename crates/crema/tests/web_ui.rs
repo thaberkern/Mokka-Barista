@@ -340,6 +340,7 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
             ristretto_url,
             cupping_url,
             docs_url: Some("https://docs.example.test/".to_string()),
+            trust_proxy_headers: false,
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://files.example.test:8080".to_string(),
         },
@@ -868,6 +869,7 @@ async fn tasks_app_renders_sidebar_enforces_app_guard_and_pwa_manifest() {
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
             docs_url: None,
+            trust_proxy_headers: false,
         },
         client: reqwest::Client::new(),
     });
@@ -997,6 +999,7 @@ async fn mcp_settings_and_admin_audit_render_correctly() {
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
             docs_url: None,
+            trust_proxy_headers: false,
         },
         client: reqwest::Client::new(),
     });
@@ -1141,6 +1144,7 @@ async fn notes_app_renders_three_column_layout_enforces_guard_and_pwa_manifest()
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
             docs_url: None,
+            trust_proxy_headers: false,
         },
         client: reqwest::Client::new(),
     });
@@ -1246,6 +1250,7 @@ async fn photo_stream_toolbar_button_and_proxy_routes_work() {
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
             docs_url: None,
+            trust_proxy_headers: false,
         },
         client: reqwest::Client::new(),
     });
@@ -1319,6 +1324,7 @@ async fn profile_actions_report_status_and_settings_show_client_urls() {
             ristretto_url,
             cupping_url,
             docs_url: Some("https://docs.example.test/".to_string()),
+            trust_proxy_headers: false,
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://files.example.test:8080/".to_string(),
         },
@@ -1379,6 +1385,7 @@ async fn new_menu_offers_office_formats_and_opens_them_in_collabora() {
             ristretto_url,
             cupping_url,
             docs_url: Some("https://docs.example.test/".to_string()),
+            trust_proxy_headers: false,
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },
@@ -1412,6 +1419,7 @@ async fn admin_area_shows_overview_and_reports_action_status() {
             ristretto_url,
             cupping_url,
             docs_url: Some("https://docs.example.test/".to_string()),
+            trust_proxy_headers: false,
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },
@@ -1494,6 +1502,7 @@ async fn trash_uploads_and_downloads_go_through_crema() {
             ristretto_url,
             cupping_url,
             docs_url: Some("https://docs.example.test/".to_string()),
+            trust_proxy_headers: false,
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },
@@ -1581,4 +1590,61 @@ async fn trash_uploads_and_downloads_go_through_crema() {
     // The details panel has a place for it.
     let page = get_html(&app, &cookie, "/").await;
     assert!(page.contains("id=\"d-exif\"") && page.contains("id=\"pv-exif\""));
+}
+
+/// crema passes the browser's address to boiler only together with the
+/// service token, and believes `X-Forwarded-For` only behind a trusted
+/// proxy (right-most entry, the one the proxy appended).
+#[tokio::test]
+async fn login_passes_client_address_to_boiler_only_when_trusted() {
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>, Option<String>)>>>;
+    let seen: Seen = Default::default();
+    let rec = seen.clone();
+    let boiler = Router::new().route(
+        "/api/auth/login",
+        post(move |headers: axum::http::HeaderMap| {
+            let rec = rec.clone();
+            async move {
+                let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+                rec.lock().unwrap().push((h("x-mokka-client-ip"), h("x-mokka-proxy-token"), h("x-forwarded-for")));
+                axum::Json(json!({ "token": "mb_ses_test", "expires_at": 0 }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, boiler).await.unwrap() });
+
+    for trust in [false, true] {
+        let app = build_router(AppState {
+            config: Config {
+                bind_addr: "127.0.0.1:0".to_string(),
+                boiler_url: format!("http://{addr}"),
+                ristretto_url: "http://127.0.0.1:9".to_string(),
+                cupping_url: "http://127.0.0.1:9".to_string(),
+                docs_url: None,
+                trust_proxy_headers: trust,
+                boiler_auth_token: "svc-token".to_string(),
+                public_boiler_url: "http://localhost:8080".to_string(),
+            },
+            client: Client::new(),
+        });
+        let res = app
+            .oneshot(
+                Request::post("/login")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header("x-forwarded-for", "6.6.6.6, 203.0.113.9")
+                    .body(Body::from("username=alice&password=pw"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "trust={trust}");
+    }
+    let seen = seen.lock().unwrap();
+    // Without a trusted proxy (and, in this in-process test, without a peer
+    // address) nothing is vouched for, and the forged header is not passed on.
+    assert_eq!(seen[0], (None, None, None));
+    // Behind a trusted proxy the right-most address counts.
+    assert_eq!(seen[1], (Some("203.0.113.9".to_string()), Some("svc-token".to_string()), None));
 }

@@ -24,6 +24,7 @@ fn test_app() -> (axum::Router, std::path::PathBuf, Storage) {
         collabora_url: None,
         wopi_secret: "test-wopi-secret".to_string(),
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage.ensure_seed_admin(&config.auth_user, &config.auth_pass).unwrap();

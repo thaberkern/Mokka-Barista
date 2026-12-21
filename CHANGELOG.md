@@ -13,6 +13,19 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.32.0] - 2026-12-22
+### Security
+- **boiler (MCP)**: `drive_mkdir` prüft jetzt Schreibrechte am Elternordner. Bisher konnte jeder Zugriffstoken mit `drive:write` Ordner in fremden Ordnern und in Spaces ohne Mitgliedschaft anlegen.
+- **boiler (Notizen)**: Der Export nach Drive überschreibt keine Dateien mehr, auf die der Benutzer keinen Schreibzugriff hat. Bisher fehlte die Prüfung für eine schon vorhandene Zieldatei, im Wurzelordner auch die des Elternordners; so ließen sich etwa Dateien des Admins ersetzen. Ziele im Papierkorb werden abgewiesen.
+- **boiler (MCP, WebDAV)**: `drive_move` sowie WebDAV `MOVE` und `COPY` (und damit Verschieben/Kopieren in der Weboberfläche) prüfen jetzt auch das Ziel: Schreibrecht auf die ersetzte Datei bzw. auf den Zielordner. Bisher ließen sich eigene Dateien in fremde Ordner verschieben oder fremde Dateien per `COPY` überschreiben.
+- **boiler / crema**: Die Login-Bremse zählt Fehlversuche wieder pro echter Client-Adresse. Bisher galt der erste Eintrag des vom Client frei setzbaren `X-Forwarded-For`; mit einem neuen Wert pro Versuch ließ sie sich umgehen, und ohne den Header teilten sich alle Web-Anmeldungen einen Schlüssel, so dass Fremde ein Konto sperren konnten. boiler nimmt jetzt die TCP-Gegenstelle; crema übergibt die Browser-Adresse in `x-mokka-client-ip`, die boiler nur zusammen mit dem Service-Token glaubt.
+- **boiler (MCP)**: Die Papierkorb-Sperre der Drive-Tools vergleicht den normalisierten Pfad, `//.trash/…` kommt nicht mehr durch.
+### Added
+- **boiler / crema**: Umgebungsvariable `TRUST_PROXY_HEADERS` (Compose: `BOILER_TRUST_PROXY_HEADERS`, `CREMA_TRUST_PROXY_HEADERS`, Standard `false`). Hinter einem Reverse-Proxy zählt dann der rechte `X-Forwarded-For`-Eintrag, also der vom Proxy angehängte.
+- **boiler**: `Storage::can_write_target` als gemeinsame Prüfung für Schreibziele.
+### Changed
+- **Docs**: Abschnitt „Client addresses and the login rate limit“ in `docs/operator/reverse-proxy.md`, neue Variablen in `configuration.md`, Hinweise in `security.md`.
+
 ## [0.31.1] - 2026-12-21
 ### Changed
 - **grader / cupping / boiler / crema / Ops / Docs**: Optionalen KI-Bildsuche-Service von `vision` auf **`grader`** umbenannt (`services/grader/`, Compose-Service `grader`, Volume `grader_models`, Umgebungsvariablen `GRADER_URL`, `GRADER_MODEL`, `GRADER_THREADS`, `GRADER_MIN_SCORE`, `GRADER_SIMILAR_MIN_SCORE`, `GRADER_TIMEOUT_SECS`, `GRADER_HF_REPO`).

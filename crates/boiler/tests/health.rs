@@ -136,6 +136,7 @@ fn make_app(
             "dev-wopi-secret".to_string()
         },
         wopi_src_url: "http://boiler:8080".to_string(),
+        trust_proxy_headers: false,
     };
     let storage = Storage::open(&config.data_dir).unwrap();
     storage
@@ -443,6 +444,38 @@ async fn session_login_logout_and_rate_limiting_work() {
         .unwrap();
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.headers().get(header::RETRY_AFTER).is_some());
+
+    // A forged X-Forwarded-For does not give a fresh budget: without
+    // TRUST_PROXY_HEADERS boiler ignores it.
+    let login_attempt = |extra: Vec<(&'static str, &'static str)>| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::post("/api/auth/login").header(header::CONTENT_TYPE, "application/json");
+            for (k, v) in extra {
+                req = req.header(k, v);
+            }
+            app.oneshot(
+                req.body(Body::from(
+                    serde_json::json!({"username": "ratelimit-user", "password": "wrong"}).to_string(),
+                ))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    assert_eq!(login_attempt(vec![("x-forwarded-for", "203.0.113.7")]).await, StatusCode::TOO_MANY_REQUESTS);
+    // crema's client address counts only with the service token ...
+    assert_eq!(
+        login_attempt(vec![("x-mokka-client-ip", "198.51.100.4"), ("x-mokka-proxy-token", "wrong-token")]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // ... and with it, another browser is not locked out by someone else's failures.
+    assert_eq!(
+        login_attempt(vec![("x-mokka-client-ip", "198.51.100.4"), ("x-mokka-proxy-token", "strong-token-xyz")]).await,
+        StatusCode::UNAUTHORIZED
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }

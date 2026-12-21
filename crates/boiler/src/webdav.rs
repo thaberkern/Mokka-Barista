@@ -501,6 +501,15 @@ fn handle_move_or_copy(
     let Some(dest_rel) = parse_destination(raw_dest, mount_prefix) else {
         return (StatusCode::BAD_REQUEST, "Invalid Destination header").into_response();
     };
+    // The destination needs write access too: the node it replaces, or the
+    // folder it is created in.
+    if let Some(auth) = auth_ctx {
+        match state.storage.can_write_target(&dest_rel, &auth.user_id, auth.role) {
+            Ok(true) => {}
+            Ok(false) => return (StatusCode::FORBIDDEN, "Access denied on destination").into_response(),
+            Err(e) => return map_storage_error(e),
+        }
+    }
     let overwrite = req_headers
         .get(headers::OVERWRITE)
         .and_then(|v| v.to_str().ok())
