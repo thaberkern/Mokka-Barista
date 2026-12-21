@@ -25,6 +25,7 @@ pub enum SearchScope {
     Name,
     Content,
     Ocr,
+    Visual,
 }
 
 impl SearchScope {
@@ -33,6 +34,7 @@ impl SearchScope {
             "name" => Self::Name,
             "content" => Self::Content,
             "ocr" => Self::Ocr,
+            "visual" => Self::Visual,
             _ => Self::All,
         }
     }
@@ -263,9 +265,9 @@ impl SearchIndex {
         scope: SearchScope,
     ) -> tantivy::Result<SearchResponse> {
         let trimmed = query_str.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || scope == SearchScope::Visual {
             return Ok(SearchResponse {
-                query: String::new(),
+                query: trimmed.to_string(),
                 total: 0,
                 hits: Vec::new(),
             });
@@ -277,6 +279,7 @@ impl SearchIndex {
             SearchScope::Name => vec![self.f_name, self.f_path],
             SearchScope::Content => vec![self.f_body],
             SearchScope::Ocr => vec![self.f_ocr, self.f_photo],
+            SearchScope::Visual => vec![],
         };
         let mut parser = QueryParser::for_index(&self.index, fields);
         parser.set_field_boost(self.f_name, 3.0);
@@ -385,7 +388,7 @@ impl SearchIndex {
                     SearchScope::Name => matched_in.push("name".to_string()),
                     SearchScope::Content => matched_in.push("content".to_string()),
                     SearchScope::Ocr => matched_in.push("photo".to_string()),
-                    SearchScope::All => matched_in.push("content".to_string()),
+                    SearchScope::All | SearchScope::Visual => matched_in.push("content".to_string()),
                 }
             }
 

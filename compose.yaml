@@ -12,6 +12,8 @@ services:
       CUPPING_URL: http://cupping:8082
       CREMA_URL: http://crema:3001
       COLLABORA_URL: http://collabora:9980
+      EXTRACT_VISUAL: ${EXTRACT_VISUAL:-false}
+      VISION_URL: ${VISION_URL:-http://vision:8083}
       # Adresse, unter der Collabora boiler erreicht (WOPISrc)
       WOPI_SRC_URL: http://boiler:8080
       WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
@@ -115,6 +117,9 @@ services:
       EXTRACT_WORKERS: ${EXTRACT_WORKERS:-1}
       OCR_MIN_CONFIDENCE: ${OCR_MIN_CONFIDENCE:-60}
       OCR_PDF_MAX_PAGES: ${OCR_PDF_MAX_PAGES:-10}
+      EXTRACT_VISUAL: ${EXTRACT_VISUAL:-false}
+      VISION_URL: ${VISION_URL:-http://vision:8083}
+      VISION_MIN_SCORE: ${VISION_MIN_SCORE:-0.22}
     volumes:
       - cupping_index:/var/lib/mokkabarista/cupping
     expose:
@@ -151,7 +156,34 @@ services:
     healthcheck:
       disable: true
 
+  vision:
+    profiles: ["ai"]
+    restart: unless-stopped
+    build:
+      context: ./services/vision
+    environment:
+      BIND_ADDR: 0.0.0.0:8083
+      MODEL_DIR: /var/lib/mokkabarista/vision
+      VISION_MODEL: ${VISION_MODEL:-small}
+      OMP_NUM_THREADS: ${VISION_THREADS:-1}
+    volumes:
+      - vision_models:/var/lib/mokkabarista/vision
+    expose:
+      - "8083"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1536m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
 volumes:
   boiler_data:
   ristretto_cache:
   cupping_index:
+  vision_models:

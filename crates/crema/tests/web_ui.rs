@@ -114,6 +114,7 @@ async fn start_mock_backends() -> (String, String, String) {
         .route("/api/admin/health/retry-index", post(|| async { axum::Json(json!({"requeued": 1})) }))
         .route("/api/admin/health/cleanup-uploads", post(|| async { axum::Json(json!({"removed": 2, "freed_bytes": 4096})) }))
         .route("/api/admin/health/rebuild-index", post(|| async { axum::Json(json!({"started": true})) }))
+        .route("/api/admin/health/rebuild-visual", post(|| async { axum::Json(json!({"started": true})) }))
         .route(
             "/api/admin/users",
             post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
@@ -1461,6 +1462,7 @@ async fn admin_area_shows_overview_and_reports_action_status() {
         ("/admin/health/retry-index", "", "/admin?tab=health&status=health_retried"),
         ("/admin/health/cleanup-uploads", "", "/admin?tab=health&status=health_cleaned"),
         ("/admin/health/rebuild-index", "", "/admin?tab=health&status=health_rebuilding"),
+        ("/admin/health/rebuild-visual", "", "/admin?tab=health&status=health_visual_rebuilding"),
         ("/admin/users", "username=carol&password=longenough1&confirm_password=longenough1&role=user&lang=de", "/admin?tab=users&status=user_created"),
         ("/admin/users", "username=admin&password=longenough1&confirm_password=longenough1", "/admin?tab=users&status=user_exists"),
         ("/admin/users", "username=carol&password=short&confirm_password=short", "/admin?tab=users&status=pw_short"),

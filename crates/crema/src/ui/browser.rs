@@ -297,6 +297,7 @@ pub(super) fn render_browser(
     entries: &[DavEntry],
     fav_ids: &HashSet<String>,
     favorites: bool,
+    visual_enabled: bool,
 ) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
@@ -507,6 +508,7 @@ pub(super) fn render_browser(
                <div class=\"pv-actions\">\
                  <a id=\"pv-dl\" class=\"btn-primary\" download>{DOWNLOAD_ICON_SVG}<span>{download}</span></a>\
                  <a id=\"pv-edit\" class=\"btn-outline\" hidden>{EDIT_ICON_SVG}<span id=\"pv-edit-label\"></span></a>\
+                 <a id=\"pv-similar\" class=\"btn-outline\" hidden>{SEARCH_ICON_SVG}<span>{similar_lbl}</span></a>\
                  <a id=\"pv-share\" class=\"btn-outline\">{SHARE_ICON_SVG}<span>{share}</span></a>\
                </div>\
              </aside>\
@@ -526,6 +528,7 @@ pub(super) fn render_browser(
         location = b("location"),
         download = b("download"),
         share = b("share"),
+        similar_lbl = if lang == Lang::De { "Ähnliche Fotos" } else { "Similar photos" },
     );
 
     let fab = if favorites {
@@ -560,6 +563,7 @@ pub(super) fn render_browser(
     let config = serde_json::json!({
         "path": current_path,
         "fav": favorites,
+        "visual": visual_enabled,
         "lang": lang.code(),
         "spaces": spaces.iter().map(|s| serde_json::json!({ "name": s.name, "path": s.root_path })).collect::<Vec<_>>(),
         "createTitles": {

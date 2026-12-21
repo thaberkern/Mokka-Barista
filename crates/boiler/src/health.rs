@@ -10,8 +10,8 @@ use axum::{
 use mokkabarista_core::{
     events::JobEvent,
     health::{
-        HealthLevel, IndexingHealth, RebuildIndexResult, RetryIndexResult, ServiceHealth,
-        SystemHealthReport, ThumbnailHealth,
+        HealthLevel, IndexingHealth, RebuildIndexResult, RebuildVisualResult, RetryIndexResult,
+        ServiceHealth, SystemHealthReport, ThumbnailHealth, VisualSearchHealth,
     },
     model::UserRole,
 };
@@ -79,8 +79,21 @@ pub async fn get_health(
     let cupping_url = state.config.cupping_url.clone();
     let ristretto_url = state.config.ristretto_url.clone();
     let collabora_url = state.config.collabora_url.clone();
+    let visual_enabled = std::env::var("EXTRACT_VISUAL")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let vision_url = if visual_enabled {
+        Some(
+            std::env::var("VISION_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "http://vision:8083".to_string()),
+        )
+    } else {
+        None
+    };
 
-    let (cupping_res, ristretto_res, crema_res, collabora_res) = tokio::join!(
+    let (cupping_res, ristretto_res, crema_res, collabora_res, vision_res) = tokio::join!(
         probe_cupping(&client, cupping_url.as_deref()),
         probe_ristretto(&client, ristretto_url.as_deref()),
         probe_simple(&client, "crema", crema_url.as_deref(), "/healthz"),
@@ -90,6 +103,7 @@ pub async fn get_health(
             collabora_url.as_deref(),
             "/hosting/discovery"
         ),
+        probe_vision(&client, vision_url.as_deref()),
     );
 
     let mut services = Vec::new();
@@ -125,6 +139,15 @@ pub async fn get_health(
         services.push(svc);
     }
     if let Some(svc) = collabora_res {
+        services.push(svc);
+    }
+    let (vision_svc, mut visual_search) = vision_res;
+    if let (Some(vs), Some(idx)) = (visual_search.as_mut(), indexing.as_ref()) {
+        vs.visual_indexed = idx.visual_indexed;
+        vs.visual_pending = idx.visual_pending;
+        vs.visual_failed = idx.visual_failed;
+    }
+    if let Some(svc) = vision_svc {
         services.push(svc);
     }
 
@@ -186,6 +209,7 @@ pub async fn get_health(
         storage,
         thumbnails,
         events,
+        visual_search,
         warnings,
     })
     .into_response()
@@ -268,6 +292,118 @@ pub async fn rebuild_index(
         )
             .into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("cupping unreachable: {e}")).into_response(),
+    }
+}
+
+pub async fn rebuild_visual(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let Some(base) = state.config.cupping_url.as_deref() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "cupping is not configured").into_response();
+    };
+    let url = format!("{}/admin/rebuild-visual", base.trim_end_matches('/'));
+    let client = Client::new();
+    match client.post(&url).timeout(Duration::from_secs(15)).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(files) = state.storage.list_all_files() {
+                for node in files {
+                    if node.content_type.to_ascii_lowercase().starts_with("image/") {
+                        state.events.emit(JobEvent::FileUpserted {
+                            node_id: node.id,
+                            path: node.path,
+                            content_type: node.content_type,
+                            size: node.size,
+                            etag: node.etag,
+                        });
+                    }
+                }
+            }
+            Json(RebuildVisualResult { started: true }).into_response()
+        }
+        Ok(resp) => (
+            StatusCode::BAD_GATEWAY,
+            format!("cupping returned HTTP {}", resp.status().as_u16()),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("cupping unreachable: {e}")).into_response(),
+    }
+}
+
+async fn probe_vision(
+    client: &Client,
+    base: Option<&str>,
+) -> (Option<ServiceHealth>, Option<VisualSearchHealth>) {
+    let Some(base) = base else {
+        return (None, None);
+    };
+    let url = format!("{}/status", base.trim_end_matches('/'));
+    let t0 = Instant::now();
+    match client.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            match resp.json::<VisualSearchHealth>().await {
+                Ok(vs) => {
+                    let svc = ServiceHealth {
+                        name: "vision".to_string(),
+                        status: if vs.ready {
+                            HealthLevel::Ok
+                        } else {
+                            HealthLevel::Degraded
+                        },
+                        latency_ms: Some(latency_ms),
+                        version: Some(vs.preset.clone()),
+                        uptime_secs: Some(vs.uptime_secs),
+                        detail: if vs.ready {
+                            Some(vs.model.clone())
+                        } else {
+                            Some(
+                                vs.last_error
+                                    .clone()
+                                    .unwrap_or_else(|| "loading model".to_string()),
+                            )
+                        },
+                    };
+                    (Some(svc), Some(vs))
+                }
+                Err(e) => (
+                    Some(ServiceHealth {
+                        name: "vision".to_string(),
+                        status: HealthLevel::Degraded,
+                        latency_ms: Some(latency_ms),
+                        version: None,
+                        uptime_secs: None,
+                        detail: Some(format!("invalid status payload: {e}")),
+                    }),
+                    None,
+                ),
+            }
+        }
+        Ok(resp) => (
+            Some(ServiceHealth {
+                name: "vision".to_string(),
+                status: HealthLevel::Down,
+                latency_ms: Some(t0.elapsed().as_millis() as u64),
+                version: None,
+                uptime_secs: None,
+                detail: Some(format!("HTTP {}", resp.status().as_u16())),
+            }),
+            None,
+        ),
+        Err(e) => (
+            Some(ServiceHealth {
+                name: "vision".to_string(),
+                status: HealthLevel::Down,
+                latency_ms: Some(t0.elapsed().as_millis() as u64),
+                version: None,
+                uptime_secs: None,
+                detail: Some(e.to_string()),
+            }),
+            None,
+        ),
     }
 }
 

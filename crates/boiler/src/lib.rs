@@ -176,6 +176,10 @@ pub fn build_router(state: AppState) -> Router {
             post(health::cleanup_uploads),
         )
         .route("/api/admin/health/rebuild-index", post(health::rebuild_index))
+        .route(
+            "/api/admin/health/rebuild-visual",
+            post(health::rebuild_visual),
+        )
         .route("/api/admin/users/{id}/password", post(admin::reset_password))
         .route(
             "/api/admin/groups",

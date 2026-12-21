@@ -88,6 +88,15 @@ impl JobStore {
                 error TEXT,
                 extracted_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS image_embeddings (
+                node_id TEXT PRIMARY KEY,
+                etag TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec_f16 BLOB NOT NULL,
+                error TEXT,
+                extracted_at INTEGER NOT NULL
+            );
             ",
         )?;
         let _ = conn.execute("ALTER TABLE extracted ADD COLUMN path TEXT NOT NULL DEFAULT ''", []);
@@ -392,7 +401,116 @@ impl JobStore {
 
     pub fn clear_for_rebuild(&self) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch("DELETE FROM jobs; DELETE FROM extracted;")?;
+        conn.execute_batch("DELETE FROM jobs; DELETE FROM extracted; DELETE FROM image_embeddings;")?;
+        Ok(())
+    }
+
+    pub fn get_embedding_meta(&self, node_id: &str) -> rusqlite::Result<Option<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT etag, model_id FROM image_embeddings WHERE node_id = ?1 AND error IS NULL AND length(vec_f16) > 0",
+            params![node_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    }
+
+    pub fn upsert_embedding(
+        &self,
+        node_id: &str,
+        etag: &str,
+        model_id: &str,
+        dim: u32,
+        vec_f16: &[u8],
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO image_embeddings (node_id, etag, model_id, dim, vec_f16, error, extracted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
+             ON CONFLICT(node_id) DO UPDATE SET
+               etag = excluded.etag,
+               model_id = excluded.model_id,
+               dim = excluded.dim,
+               vec_f16 = excluded.vec_f16,
+               error = NULL,
+               extracted_at = excluded.extracted_at",
+            params![node_id, etag, model_id, dim as i64, vec_f16, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_embedding_failure(
+        &self,
+        node_id: &str,
+        etag: &str,
+        model_id: &str,
+        err: &str,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let truncated: String = err.chars().take(400).collect();
+        conn.execute(
+            "INSERT INTO image_embeddings (node_id, etag, model_id, dim, vec_f16, error, extracted_at)
+             VALUES (?1, ?2, ?3, 0, X'', ?4, ?5)
+             ON CONFLICT(node_id) DO UPDATE SET
+               etag = excluded.etag,
+               model_id = excluded.model_id,
+               error = excluded.error,
+               extracted_at = excluded.extracted_at",
+            params![node_id, etag, model_id, truncated, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_embedding(&self, node_id: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM image_embeddings WHERE node_id = ?1", params![node_id])?;
+        Ok(())
+    }
+
+    pub fn list_all_embeddings(&self) -> rusqlite::Result<Vec<(String, String, Vec<u8>)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT node_id, model_id, vec_f16 FROM image_embeddings WHERE error IS NULL AND length(vec_f16) > 0",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn visual_counts(&self) -> rusqlite::Result<(u64, u64, u64, Option<String>)> {
+        let conn = self.conn.lock().unwrap();
+        let indexed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM image_embeddings WHERE error IS NULL AND length(vec_f16) > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let failed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM image_embeddings WHERE error IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let total_images: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM extracted WHERE error IS NULL AND content_type LIKE 'image/%'",
+            [],
+            |r| r.get(0),
+        )?;
+        let model: Option<String> = conn
+            .query_row(
+                "SELECT model_id FROM image_embeddings WHERE error IS NULL AND length(vec_f16) > 0 ORDER BY extracted_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let pending = (total_images - indexed - failed).max(0);
+        Ok((indexed as u64, pending as u64, failed as u64, model))
+    }
+
+    pub fn clear_embeddings(&self) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM image_embeddings", [])?;
         Ok(())
     }
 }

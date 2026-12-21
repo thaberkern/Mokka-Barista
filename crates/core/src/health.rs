@@ -42,6 +42,8 @@ pub struct ExtractorFlags {
     pub ocr: bool,
     pub pdf: bool,
     pub office: bool,
+    #[serde(default)]
+    pub visual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +74,14 @@ pub struct IndexingHealth {
     pub db_size_bytes: u64,
     #[serde(default)]
     pub recent_failures: Vec<FailedIndexJob>,
+    #[serde(default)]
+    pub visual_model: Option<String>,
+    #[serde(default)]
+    pub visual_indexed: u64,
+    #[serde(default)]
+    pub visual_pending: u64,
+    #[serde(default)]
+    pub visual_failed: u64,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -127,6 +137,26 @@ pub struct EventDeliveryHealth {
     pub ristretto_last_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VisualSearchHealth {
+    pub ready: bool,
+    pub model: String,
+    pub preset: String,
+    pub dim: u32,
+    pub uptime_secs: u64,
+    pub rss_bytes: u64,
+    pub images_embedded: u64,
+    pub text_queries: u64,
+    pub errors: u64,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub visual_indexed: u64,
+    #[serde(default)]
+    pub visual_pending: u64,
+    #[serde(default)]
+    pub visual_failed: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemHealthReport {
     pub status: HealthLevel,
@@ -138,6 +168,8 @@ pub struct SystemHealthReport {
     pub storage: StorageHealth,
     pub thumbnails: Option<ThumbnailHealth>,
     pub events: EventDeliveryHealth,
+    #[serde(default)]
+    pub visual_search: Option<VisualSearchHealth>,
     pub warnings: Vec<String>,
 }
 
@@ -154,5 +186,10 @@ pub struct CleanupUploadsResult {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RebuildIndexResult {
+    pub started: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RebuildVisualResult {
     pub started: bool,
 }

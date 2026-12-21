@@ -843,6 +843,11 @@ function showPreview(){
   if (d.office === '1') { edit.hidden = false; edit.href = '/edit/' + encodeURIComponent(d.id) + '?path=' + encodeURIComponent(d.path); $('#pv-edit-label').textContent = T.edit_collabora; }
   else if (d.text === '1') { edit.hidden = false; edit.href = '/text-edit/' + encodeURIComponent(d.id) + '?path=' + encodeURIComponent(d.path); $('#pv-edit-label').textContent = T.edit_text; }
   else edit.hidden = true;
+  var sim = $('#pv-similar');
+  if (sim) {
+    if (C.visual && kind === 'image' && d.id) { sim.hidden = false; sim.href = '/search?similar=' + encodeURIComponent(d.id); }
+    else sim.hidden = true;
+  }
   $('[data-pv="prev"]').disabled = pvIdx <= 0;
   $('[data-pv="next"]').disabled = pvIdx >= pvList.length - 1;
   var src = dl(d.path, false);

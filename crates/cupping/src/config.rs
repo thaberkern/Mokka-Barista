@@ -20,6 +20,11 @@ pub struct Config {
     pub ocr_pdf_max_pages: u32,
     pub pdf_max_pages: u32,
     pub geocode_data_path: Option<PathBuf>,
+    pub extract_visual: bool,
+    pub vision_url: String,
+    pub vision_min_score: f32,
+    pub vision_similar_min_score: f32,
+    pub vision_timeout_secs: u64,
 }
 
 impl Config {
@@ -57,6 +62,20 @@ impl Config {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from),
+            extract_visual: env_bool("EXTRACT_VISUAL", false),
+            vision_url: std::env::var("VISION_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "http://vision:8083".to_string()),
+            vision_min_score: std::env::var("VISION_MIN_SCORE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.22),
+            vision_similar_min_score: std::env::var("VISION_SIMILAR_MIN_SCORE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.70),
+            vision_timeout_secs: env_u64("VISION_TIMEOUT_SECS", 30).max(5),
         }
     }
 }

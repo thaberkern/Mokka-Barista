@@ -35,6 +35,10 @@ else
   echo "[1/4] .env existiert bereits, wird beibehalten."
 fi
 
+if [[ -x "${ROOT_DIR}/scripts/ai.sh" ]]; then
+  "${ROOT_DIR}/scripts/ai.sh" --from-installer
+fi
+
 echo "[2/4] Validiere compose.yaml..."
 docker compose config --quiet
 
@@ -44,6 +48,9 @@ docker compose pull imagor collabora || true
 for service in boiler crema ristretto cupping; do
   docker compose build "${service}"
 done
+if grep -qE '^COMPOSE_PROFILES=.*\bai\b' .env 2>/dev/null; then
+  docker compose build vision
+fi
 
 echo "[4/4] Starte Stack im Hintergrund..."
 docker compose up -d

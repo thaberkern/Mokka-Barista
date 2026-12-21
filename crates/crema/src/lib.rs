@@ -155,6 +155,8 @@ pub struct BrowseQuery {
     pub q: String,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub similar: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,6 +374,10 @@ pub struct SearchIndexStatus {
     pub failed: u64,
     #[serde(default)]
     pub extractors: SearchExtractorsStatus,
+    #[serde(default)]
+    pub visual_indexed: u64,
+    #[serde(default)]
+    pub visual_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -380,6 +386,8 @@ pub struct SearchExtractorsStatus {
     pub ocr: bool,
     pub pdf: bool,
     pub office: bool,
+    #[serde(default)]
+    pub visual: bool,
 }
 
 fn default_etag() -> String {
@@ -458,6 +466,11 @@ pub fn build_router(state: AppState) -> Router {
             post(admin_health_cleanup_uploads),
         )
         .route("/admin/health/rebuild-index", post(admin_health_rebuild_index))
+        .route(
+            "/admin/health/rebuild-visual",
+            post(admin_health_rebuild_visual),
+        )
+        .route("/search", get(search_page))
         .route("/actions/mkdir", post(action_mkdir))
         .route("/actions/mkfile", post(action_mkfile))
         .route("/actions/upload", post(action_upload))
@@ -1457,7 +1470,59 @@ async fn browse_subpath(
         return Redirect::to("/login").into_response();
     };
     let rel = normalize_rel(&path);
+    if let Some(sim_id) = q.similar.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return render_similar_page(&state, &auth_hdr, &me, sim_id).await;
+    }
     render_browse(&state, &auth_hdr, &me, &rel, &q.q, q.scope.as_deref()).await
+}
+
+async fn search_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<BrowseQuery>,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if let Some(sim_id) = q.similar.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return render_similar_page(&state, &auth_hdr, &me, sim_id).await;
+    }
+    render_browse(&state, &auth_hdr, &me, "/", &q.q, q.scope.as_deref()).await
+}
+
+async fn render_similar_page(
+    state: &AppState,
+    auth_hdr: &str,
+    me: &MeInfo,
+    node_id: &str,
+) -> Response {
+    let spaces = fetch_spaces(state, auth_hdr).await;
+    let mut hits = fetch_similar(state, node_id)
+        .await
+        .unwrap_or_else(|_| SearchResponse {
+            query: node_id.to_string(),
+            total: 0,
+            hits: Vec::new(),
+        });
+    filter_search_hits(state, auth_hdr, &mut hits).await;
+    let visual_enabled = fetch_search_status(state)
+        .await
+        .is_some_and(|s| s.extractors.visual);
+    let label = if me.lang == "de" {
+        "Ähnliche Fotos"
+    } else {
+        "Similar photos"
+    };
+    Html(ui::render_search_html(
+        me,
+        &spaces,
+        label,
+        "visual",
+        &hits,
+        visual_enabled,
+        true,
+    ))
+    .into_response()
 }
 
 async fn render_browse(
@@ -1480,7 +1545,19 @@ async fn render_browse(
                 hits: Vec::new(),
             });
         filter_search_hits(state, auth_hdr, &mut hits).await;
-        return Html(ui::render_search_html(me, &spaces, trimmed_q, scope, &hits)).into_response();
+        let visual_enabled = fetch_search_status(state)
+            .await
+            .is_some_and(|s| s.extractors.visual);
+        return Html(ui::render_search_html(
+            me,
+            &spaces,
+            trimmed_q,
+            scope,
+            &hits,
+            visual_enabled,
+            false,
+        ))
+        .into_response();
     }
 
     let entries = match fetch_propfind(state, auth_hdr, current_path).await {
@@ -1494,12 +1571,16 @@ async fn render_browse(
         }
     };
 
+    let visual_enabled = fetch_search_status(state)
+        .await
+        .is_some_and(|s| s.extractors.visual);
     Html(ui::render_directory_html(
         me,
         &spaces,
         current_path,
         &entries,
         &fetch_favorite_ids(state, auth_hdr).await,
+        visual_enabled,
     ))
     .into_response()
 }
@@ -2014,6 +2095,19 @@ async fn admin_health_rebuild_index(
         &headers_map,
         "/api/admin/health/rebuild-index",
         "health_rebuilding",
+    )
+    .await
+}
+
+async fn admin_health_rebuild_visual(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+) -> Response {
+    admin_health_action(
+        &state,
+        &headers_map,
+        "/api/admin/health/rebuild-visual",
+        "health_visual_rebuilding",
     )
     .await
 }
@@ -2843,6 +2937,26 @@ async fn fetch_search(
     resp.json::<SearchResponse>()
         .await
         .map_err(|e| format!("invalid search json: {e}"))
+}
+
+async fn fetch_similar(state: &AppState, node_id: &str) -> Result<SearchResponse, String> {
+    let url = format!(
+        "{}/similar/{}",
+        state.config.cupping_url.trim_end_matches('/'),
+        urlencoding::encode(node_id)
+    );
+    let resp = state
+        .client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("cupping similar request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("cupping returned {}", resp.status()));
+    }
+    resp.json::<SearchResponse>()
+        .await
+        .map_err(|e| format!("invalid similar json: {e}"))
 }
 
 fn browse_href(path: &str) -> String {

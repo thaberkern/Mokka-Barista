@@ -73,6 +73,11 @@ fn test_state(boiler_url: String) -> (AppState, Router, std::path::PathBuf) {
         ocr_pdf_max_pages: 10,
         pdf_max_pages: 50,
         geocode_data_path: None,
+        extract_visual: false,
+        vision_url: "http://127.0.0.1:0".to_string(),
+        vision_min_score: 0.22,
+        vision_similar_min_score: 0.70,
+        vision_timeout_secs: 10,
     };
     let state = AppState::open(config).unwrap();
     let app = build_router(state.clone());
@@ -231,6 +236,11 @@ async fn event_queue_cache_move_delete_status_and_rebuild_work() {
         ocr_pdf_max_pages: 10,
         pdf_max_pages: 50,
         geocode_data_path: None,
+        extract_visual: false,
+        vision_url: "http://127.0.0.1:0".to_string(),
+        vision_min_score: 0.22,
+        vision_similar_min_score: 0.70,
+        vision_timeout_secs: 10,
     })
     .unwrap();
     assert_eq!(downloads.load(Ordering::SeqCst), 1);
@@ -406,6 +416,182 @@ async fn status_reports_backoff_failures_retry_and_rebuild_work() {
         serde_json::from_slice(&st_after.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(st_after_json["indexed"], 0);
     assert_eq!(st_after_json["queued"], 0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn visual_search_embedding_cache_hybrid_similar_and_rebuild_work() {
+    let embed_calls = Arc::new(AtomicUsize::new(0));
+    let embed_calls_c = embed_calls.clone();
+
+    let mock_vision = Router::new()
+        .route(
+            "/healthz",
+            get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok",
+                    "model": "siglip2-test",
+                    "preset": "small",
+                    "dim": 3,
+                    "ready": true
+                }))
+            }),
+        )
+        .route(
+            "/embed/image",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let calls = embed_calls_c.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let vec = if body.first() == Some(&b'D') {
+                        vec![1.0f32, 0.0, 0.0]
+                    } else {
+                        vec![0.9f32, 0.43589, 0.0]
+                    };
+                    axum::Json(serde_json::json!({
+                        "model": "siglip2-test",
+                        "dim": 3,
+                        "vector": vec
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/embed/text",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "model": "siglip2-test",
+                    "dim": 3,
+                    "vector": [1.0f32, 0.0, 0.0]
+                }))
+            }),
+        );
+    let v_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v_addr = v_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(v_listener, mock_vision).await.unwrap();
+    });
+    let vision_url = format!("http://{v_addr}");
+
+    let mock_boiler = Router::new().route(
+        "/dav/{*path}",
+        get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
+            if path.contains("dog") {
+                (StatusCode::OK, b"DOG_IMG_BYTES".to_vec())
+            } else {
+                (StatusCode::OK, b"PUPPY_IMG_BYTES".to_vec())
+            }
+        }),
+    );
+    let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(b_listener, mock_boiler).await.unwrap();
+    });
+    let boiler_url = format!("http://{b_addr}");
+
+    let dir = std::env::temp_dir().join(format!("mokka_cupping_vis_{}", uuid::Uuid::new_v4()));
+    let config = Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        index_dir: dir.clone(),
+        boiler_url,
+        boiler_auth_token: "dev-token".to_string(),
+        ristretto_url: "http://127.0.0.1:0".to_string(),
+        max_index_bytes: 1024 * 1024,
+        extract_workers: 1,
+        commit_interval_ms: 50,
+        extract_timeout_secs: 10,
+        extract_office: true,
+        extract_pdf: true,
+        extract_ocr: false,
+        extract_photo_meta: true,
+        ocr_languages: "deu+eng".to_string(),
+        ocr_min_confidence: 60.0,
+        ocr_pdf_max_pages: 10,
+        pdf_max_pages: 50,
+        geocode_data_path: None,
+        extract_visual: true,
+        vision_url,
+        vision_min_score: 0.22,
+        vision_similar_min_score: 0.70,
+        vision_timeout_secs: 10,
+    };
+    let state = AppState::open(config).unwrap();
+    let app = build_router(state.clone());
+
+    state
+        .jobs
+        .enqueue_upsert("n-dog", "/photos/dog.jpg", "image/jpeg", 13, "\"e1\"")
+        .unwrap();
+    state
+        .jobs
+        .enqueue_upsert("n-pup", "/photos/pup.jpg", "image/jpeg", 15, "\"e2\"")
+        .unwrap();
+    worker::drain_ready_jobs(&state).await;
+    assert_eq!(embed_calls.load(Ordering::SeqCst), 2);
+
+    // Re-emitting same ETag & model_id hits cache (no extra /embed/image call)
+    state
+        .jobs
+        .enqueue_upsert("n-dog", "/photos/dog.jpg", "image/jpeg", 13, "\"e1\"")
+        .unwrap();
+    worker::drain_ready_jobs(&state).await;
+    assert_eq!(embed_calls.load(Ordering::SeqCst), 2);
+
+    // Visual-only search finds both photos ranked by cosine similarity
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/search?q=hund&scope=visual")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["hits"][0]["node_id"], "n-dog");
+    assert_eq!(body["hits"][0]["matched_in"][0], "visual");
+
+    // Similar photos excludes the source photo itself
+    let sim = app
+        .clone()
+        .oneshot(Request::get("/similar/n-dog").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sim.status(), StatusCode::OK);
+    let sim_json: serde_json::Value =
+        serde_json::from_slice(&sim.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sim_json["total"], 1);
+    assert_eq!(sim_json["hits"][0]["node_id"], "n-pup");
+
+    // Status reports visual extractor & counts
+    let st = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let st_json: serde_json::Value =
+        serde_json::from_slice(&st.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st_json["extractors"]["visual"], true);
+    assert_eq!(st_json["visual_indexed"], 2);
+    assert_eq!(st_json["visual_model"], "siglip2-test");
+
+    // Rebuild visual clears embeddings without touching Tantivy text index
+    let rb = app
+        .clone()
+        .oneshot(
+            Request::post("/admin/rebuild-visual")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rb.status(), StatusCode::OK);
+    assert_eq!(state.vectors.len(), 0);
 
     let _ = std::fs::remove_dir_all(dir);
 }

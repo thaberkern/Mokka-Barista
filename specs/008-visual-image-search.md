@@ -1,6 +1,6 @@
 # Spec 008: Optionale lokale Bildinhaltssuche (KI-Embeddings auf CPU)
 
-Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`), Spec 009 (`specs/009-system-health.md`) · Betroffen: `core`, `boiler`, `cupping`, `crema`, `compose.yaml`, `scripts/install.sh`, `scripts/health.sh`, neues Skript `scripts/ai.sh`, neuer optionaler Service `vision`
+Status: Umgesetzt · Stand: 2026-12-21 · Baut auf: Spec 001 (`specs/001-inhaltsindexierung.md`), Spec 009 (`specs/009-system-health.md`) · Betroffen: `core`, `boiler`, `cupping`, `crema`, `compose.yaml`, `scripts/install.sh`, `scripts/health.sh`, neues Skript `scripts/ai.sh`, neuer optionaler Service `vision`
 
 ## 1. Ziel
 

@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use mokkabarista_core::health::{
-    CleanupUploadsResult, HealthLevel, RebuildIndexResult, RetryIndexResult, SystemHealthReport,
+    CleanupUploadsResult, HealthLevel, RebuildIndexResult, RebuildVisualResult, RetryIndexResult,
+    SystemHealthReport,
 };
 use reqwest::Client;
 
@@ -35,7 +36,8 @@ fn print_help() {
            mokkabarista-boiler health [--json]         Show system health report\n  \
            mokkabarista-boiler repair retry-index      Re-queue failed indexing jobs\n  \
            mokkabarista-boiler repair cleanup-uploads  Remove stale TUS uploads (> 24h)\n  \
-           mokkabarista-boiler repair rebuild-index --yes  Rebuild full-text search index\n\n\
+           mokkabarista-boiler repair rebuild-index --yes   Rebuild full-text search index\n  \
+           mokkabarista-boiler repair rebuild-visual --yes  Rebuild visual image embeddings\n\n\
          ENVIRONMENT:\n  \
            BOILER_URL   Base URL of boiler (default: http://127.0.0.1:8080)\n  \
            AUTH_TOKEN   Service auth token (falls back to .env in current directory)",
@@ -251,6 +253,44 @@ async fn run_repair(args: &[String]) -> i32 {
                 }
             }
         }
+        "rebuild-visual" => {
+            if !args.iter().any(|a| a == "--yes" || a == "-y") {
+                eprintln!(
+                    "Refusing to rebuild visual embeddings without confirmation. Pass --yes to proceed."
+                );
+                return 2;
+            }
+            let url = format!(
+                "{}/api/admin/health/rebuild-visual",
+                base.trim_end_matches('/')
+            );
+            match client
+                .post(&url)
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let res: RebuildVisualResult = r.json().await.unwrap_or_default();
+                    if res.started {
+                        println!("Visual image embedding rebuild started.");
+                        0
+                    } else {
+                        eprintln!("Visual rebuild did not start.");
+                        1
+                    }
+                }
+                Ok(r) => {
+                    eprintln!("Error: HTTP {}", r.status().as_u16());
+                    2
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    2
+                }
+            }
+        }
         other => {
             eprintln!("Unknown repair action: {other}");
             2
@@ -401,6 +441,26 @@ fn print_report(r: &SystemHealthReport) {
         );
         if let Some(ref err) = th.last_error {
             println!("  Last imagor error: {err}");
+        }
+        println!();
+    }
+
+    if let Some(ref vs) = r.visual_search {
+        println!("Visual Search (vision):");
+        println!(
+            "  Model:  {} (preset: {}, dim: {}, ready: {})   RAM: {}",
+            vs.model,
+            vs.preset,
+            vs.dim,
+            if vs.ready { "yes" } else { "no" },
+            fmt_bytes(vs.rss_bytes)
+        );
+        println!(
+            "  Photos: embedded={}   pending={}   failed={}   queries={}   errors={}",
+            vs.visual_indexed, vs.visual_pending, vs.visual_failed, vs.text_queries, vs.errors
+        );
+        if let Some(ref err) = vs.last_error {
+            println!("  Last error: {err}");
         }
         println!();
     }

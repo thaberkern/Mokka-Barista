@@ -1656,8 +1656,9 @@ pub fn render_directory_html(
     current_path: &str,
     entries: &[DavEntry],
     fav_ids: &HashSet<String>,
+    visual_enabled: bool,
 ) -> String {
-    render_browser_inner(me, spaces, current_path, entries, fav_ids, false)
+    render_browser_inner(me, spaces, current_path, entries, fav_ids, false, visual_enabled)
 }
 
 pub fn render_favorites_html(
@@ -1666,7 +1667,7 @@ pub fn render_favorites_html(
     entries: &[DavEntry],
     fav_ids: &HashSet<String>,
 ) -> String {
-    render_browser_inner(me, spaces, "/favorites", entries, fav_ids, true)
+    render_browser_inner(me, spaces, "/favorites", entries, fav_ids, true, false)
 }
 
 fn render_browser_inner(
@@ -1676,8 +1677,17 @@ fn render_browser_inner(
     entries: &[DavEntry],
     fav_ids: &HashSet<String>,
     is_favorites_view: bool,
+    visual_enabled: bool,
 ) -> String {
-    browser::render_browser(me, spaces, current_path, entries, fav_ids, is_favorites_view)
+    browser::render_browser(
+        me,
+        spaces,
+        current_path,
+        entries,
+        fav_ids,
+        is_favorites_view,
+        visual_enabled,
+    )
 }
 
 pub fn render_shared_list_html(
@@ -1982,15 +1992,23 @@ pub fn render_admin_html(
             Lang::De => "Suchindex",
             Lang::En => "Search index",
         };
+        let vis_part = if ss.extractors.visual {
+            match lang {
+                Lang::De => format!(" · KI: an ({})", ss.visual_indexed),
+                Lang::En => format!(" · AI: on ({})", ss.visual_indexed),
+            }
+        } else {
+            String::new()
+        };
         let sub = match lang {
             Lang::De => format!(
-                "{} in Warteschlange · {} Fehler · OCR: {}",
+                "{} in Warteschlange · {} Fehler · OCR: {}{vis_part}",
                 ss.queued,
                 ss.failed,
                 if ss.extractors.ocr { "an" } else { "aus" }
             ),
             Lang::En => format!(
-                "{} queued · {} failed · OCR: {}",
+                "{} queued · {} failed · OCR: {}{vis_part}",
                 ss.queued,
                 ss.failed,
                 if ss.extractors.ocr { "on" } else { "off" }
@@ -2900,6 +2918,67 @@ fn render_health_tab(
         if de { "Thumbnails & Interne Events" } else { "Thumbnails & Internal Events" },
     );
 
+    // 4b. Visual Search (optional AI)
+    let visual_sec = if let Some(ref vs) = r.visual_search {
+        let ready_badge = if vs.ready {
+            lvl_badge(HealthLevel::Ok)
+        } else {
+            lvl_badge(HealthLevel::Degraded)
+        };
+        let rb_title = if de {
+            "Bild-Embeddings neu berechnen?"
+        } else {
+            "Rebuild visual embeddings?"
+        };
+        let rb_desc = if de {
+            "Alle gespeicherten Bild-Embeddings werden geleert und für sämtliche Fotos im Hintergrund neu berechnet. Der Volltext-Index bleibt erhalten."
+        } else {
+            "All stored visual embeddings will be cleared and recomputed for all photos in the background. The full-text index remains intact."
+        };
+        let rb_lbl = if de {
+            "Bild-Embeddings neu berechnen"
+        } else {
+            "Rebuild visual embeddings"
+        };
+        let last_err = vs
+            .last_error
+            .as_deref()
+            .map(|e| {
+                format!(
+                    "<p class=\"muted\" style=\"font-size:.82rem;margin:6px 0 0\">vision: {}</p>",
+                    html_escape(e)
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "<div class=\"h-sec\">\
+               <div class=\"h-sec-head\"><h3>{}</h3>\
+                 <div class=\"h-actions\">{ready_badge}\
+                   <button type=\"button\" class=\"btn-outline btn-sm\" data-action=\"/admin/health/rebuild-visual\" data-title=\"{rb_title}\" data-desc=\"{rb_desc}\" data-btn=\"{rb_lbl}\" onclick=\"adminConfirm(this)\">{rb_lbl}</button>\
+                 </div></div>\
+               <div class=\"h-kv\">\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{} <span class=\"muted\" style=\"font-size:.82rem;font-weight:400\">({})</span></div></div>\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{} / {} / {}</div></div>\
+                 <div><div class=\"k\">RAM (RSS)</div><div class=\"v\">{}</div></div>\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{} · {}</div></div>\
+               </div>{last_err}</div>",
+            if de { "Bildinhaltssuche (vision)" } else { "Visual Image Search (vision)" },
+            if de { "Modell (Preset)" } else { "Model (Preset)" },
+            html_escape(&vs.model),
+            html_escape(&vs.preset),
+            if de { "Eingebettet / Offen / Fehler" } else { "Embedded / Pending / Failed" },
+            vs.visual_indexed,
+            vs.visual_pending,
+            vs.visual_failed,
+            format_size(vs.rss_bytes),
+            if de { "Suchanfragen / Fehler" } else { "Text queries / Errors" },
+            vs.text_queries,
+            vs.errors,
+        )
+    } else {
+        String::new()
+    };
+
     // 5. Warnings
     let warn_sec = if r.warnings.is_empty() {
         String::new()
@@ -2942,7 +3021,7 @@ fn render_health_tab(
         )
     };
 
-    format!("{css}{banner}{warn_sec}{services_sec}{indexing_sec}{storage_sec}{thumb_sec}")
+    format!("{css}{banner}{warn_sec}{services_sec}{indexing_sec}{visual_sec}{storage_sec}{thumb_sec}")
 }
 
 const ADMIN_JS: &str = r#"
@@ -3186,27 +3265,39 @@ pub fn render_search_html(
     query: &str,
     scope: &str,
     res: &SearchResponse,
+    visual_enabled: bool,
+    similar_mode: bool,
 ) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
     let q_esc = html_escape(query);
     let q_enc = urlencoding::encode(query);
 
-    let (lbl_all, lbl_name, lbl_content, lbl_ocr) = match lang {
-        Lang::De => ("Alle", "Dateiname", "Inhalt", "Bildtext"),
-        Lang::En => ("All", "Filename", "Content", "Image text"),
+    let (lbl_all, lbl_name, lbl_content, lbl_ocr, lbl_visual) = match lang {
+        Lang::De => ("Alle", "Dateiname", "Inhalt", "Bildtext", "Bildinhalt"),
+        Lang::En => ("All", "Filename", "Content", "Image text", "Image content"),
     };
     let chip = |s: &str, lbl: &str| {
         let active = if scope == s { " style=\"background:var(--accent);color:#fff;border-color:var(--accent)\"" } else { "" };
         format!("<a class=\"chip-action\"{active} href=\"/?q={q_enc}&scope={s}\">{lbl}</a>")
     };
-    let chips = format!(
-        "<div style=\"display:flex;gap:.4rem;flex-wrap:wrap;margin:.6rem 0 1rem\">{}{}{}{}</div>",
-        chip("all", lbl_all),
-        chip("name", lbl_name),
-        chip("content", lbl_content),
-        chip("ocr", lbl_ocr),
-    );
+    let chips = if similar_mode {
+        String::new()
+    } else {
+        let vis_chip = if visual_enabled {
+            chip("visual", lbl_visual)
+        } else {
+            String::new()
+        };
+        format!(
+            "<div style=\"display:flex;gap:.4rem;flex-wrap:wrap;margin:.6rem 0 1rem\">{}{}{}{}{}</div>",
+            chip("all", lbl_all),
+            chip("name", lbl_name),
+            chip("content", lbl_content),
+            chip("ocr", lbl_ocr),
+            vis_chip,
+        )
+    };
 
     let mut rows = String::new();
     for hit in &res.hits {
@@ -3221,6 +3312,8 @@ pub fn render_search_html(
                 ("ocr", Lang::En) => Some("Image text"),
                 ("photo", Lang::De) => Some("Fotodaten"),
                 ("photo", Lang::En) => Some("Photo info"),
+                ("visual", Lang::De) => Some("Bildinhalt"),
+                ("visual", Lang::En) => Some("Image content"),
                 _ => None,
             };
             if let Some(l) = label {
@@ -3315,6 +3408,7 @@ fn status_alert(lang: Lang, status: Option<&str>) -> String {
                 "health_retried" => (true, if lang == Lang::De { "Fehlgeschlagene Index-Jobs wurden erneut eingereiht." } else { "Failed indexing jobs were re-queued." }),
                 "health_cleaned" => (true, if lang == Lang::De { "Verwaiste TUS-Uploads wurden bereinigt." } else { "Stale TUS uploads were cleaned up." }),
                 "health_rebuilding" => (true, if lang == Lang::De { "Neuaufbau des Volltext-Index wurde gestartet." } else { "Full-text index rebuild started." }),
+                "health_visual_rebuilding" => (true, if lang == Lang::De { "Neuberechnung der Bild-Embeddings wurde gestartet." } else { "Visual embedding rebuild started." }),
                 "health_err" => (false, if lang == Lang::De { "Wartungsaktion konnte nicht ausgeführt werden." } else { "Maintenance action failed." }),
                 "admin_err" => (false, a.st_error),
                 _ => return String::new(),
@@ -4115,7 +4209,7 @@ mod tests {
         ];
         let mut favs = HashSet::new();
         favs.insert("f1".to_string());
-        let html = render_directory_html(&me, &[], "/", &entries, &favs);
+        let html = render_directory_html(&me, &[], "/", &entries, &favs, false);
         let dir_pos = html.find("z_folder").unwrap();
         let file_pos = html.find("a_file.txt").unwrap();
         assert!(dir_pos < file_pos);
@@ -4154,7 +4248,7 @@ mod tests {
             owner_id: "admin".to_string(),
             created_at: 100,
         }];
-        let html = render_directory_html(&me, &spaces, "/spaces/sp-uuid-123/bilder", &[], &HashSet::new());
+        let html = render_directory_html(&me, &spaces, "/spaces/sp-uuid-123/bilder", &[], &HashSet::new(), false);
         assert!(html.contains("data-drop=\"/spaces/sp-uuid-123\">Marketing</a>"));
         assert!(html.contains("<span class=\"crumb-cur\" aria-current=\"page\">bilder</span>"));
         assert!(!html.contains("sp-uuid-123</"), "space id must not show as text");

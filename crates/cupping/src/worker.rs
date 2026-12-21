@@ -101,6 +101,8 @@ pub async fn process_one_job(state: &AppState) -> bool {
 fn handle_delete(state: &AppState, job: &Job) {
     let _ = state.index.delete_buffered(&job.node_id);
     let _ = state.jobs.delete_extracted(&job.node_id);
+    let _ = state.jobs.delete_embedding(&job.node_id);
+    state.vectors.remove(&job.node_id);
     let _ = state.jobs.complete_job(&job.node_id);
 }
 
@@ -231,6 +233,7 @@ async fn handle_upsert(state: &AppState, job: &Job) {
                 photo: &cached.photo_text,
                 taken_at: cached.taken_at,
             });
+            maybe_embed_image(state, job).await;
             let _ = state.jobs.complete_job(&job.node_id);
             return;
         }
@@ -317,7 +320,187 @@ async fn handle_upsert(state: &AppState, job: &Job) {
         photo: &row.photo_text,
         taken_at: row.taken_at,
     });
+    maybe_embed_image(state, job).await;
     let _ = state.jobs.complete_job(&job.node_id);
+}
+
+#[derive(serde::Deserialize)]
+struct VisionHealthz {
+    model: String,
+    ready: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct VisionEmbedResp {
+    model: String,
+    dim: u32,
+    vector: Vec<f32>,
+}
+
+fn is_visual_image(job: &Job) -> bool {
+    let ct = job.content_type.to_ascii_lowercase();
+    if ct.starts_with("image/") && !ct.contains("svg") && !ct.contains("icon") {
+        return true;
+    }
+    let lower = job.path.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff", ".tif", ".avif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+async fn maybe_embed_image(state: &AppState, job: &Job) {
+    if !state.config.extract_visual || !is_visual_image(job) {
+        return;
+    }
+    let base = state.config.vision_url.trim_end_matches('/');
+    let hz_url = format!("{base}/healthz");
+    let active_model = match state
+        .client
+        .get(&hz_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => match r.json::<VisionHealthz>().await {
+            Ok(h) if h.ready && !h.model.is_empty() => h.model,
+            _ => return,
+        },
+        _ => return,
+    };
+
+    // ETag + model_id cache check (F7)
+    if let Ok(Some((cached_etag, cached_model))) = state.jobs.get_embedding_meta(&job.node_id) {
+        if !job.etag.is_empty() && cached_etag == job.etag && cached_model == active_model {
+            return;
+        }
+    }
+
+    let img_bytes = match fetch_scaled_image(state, job).await {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => return,
+        Err(e) => {
+            let _ = state
+                .jobs
+                .record_embedding_failure(&job.node_id, &job.etag, &active_model, &e);
+            return;
+        }
+    };
+
+    let embed_url = format!("{base}/embed/image");
+    let timeout = Duration::from_secs(state.config.vision_timeout_secs);
+    match state
+        .client
+        .post(&embed_url)
+        .timeout(timeout)
+        .body(img_bytes)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<VisionEmbedResp>().await {
+            Ok(mut out) if !out.vector.is_empty() => {
+                crate::vectors::normalize_l2(&mut out.vector);
+                let f16_bytes = crate::vectors::encode_f16_vec(&out.vector);
+                let dim = if out.dim > 0 { out.dim } else { out.vector.len() as u32 };
+                let _ = state.jobs.upsert_embedding(
+                    &job.node_id,
+                    &job.etag,
+                    &out.model,
+                    dim,
+                    &f16_bytes,
+                );
+                state.vectors.upsert(job.node_id.clone(), out.vector);
+            }
+            Ok(_) => {
+                let _ = state.jobs.record_embedding_failure(
+                    &job.node_id,
+                    &job.etag,
+                    &active_model,
+                    "empty vector returned",
+                );
+            }
+            Err(e) => {
+                let _ = state.jobs.record_embedding_failure(
+                    &job.node_id,
+                    &job.etag,
+                    &active_model,
+                    &format!("invalid vision response: {e}"),
+                );
+            }
+        },
+        Ok(resp) => {
+            let _ = state.jobs.record_embedding_failure(
+                &job.node_id,
+                &job.etag,
+                &active_model,
+                &format!("vision HTTP {}", resp.status().as_u16()),
+            );
+        }
+        Err(e) => {
+            let _ = state.jobs.record_embedding_failure(
+                &job.node_id,
+                &job.etag,
+                &active_model,
+                &format!("vision request failed: {e}"),
+            );
+        }
+    }
+}
+
+async fn fetch_scaled_image(state: &AppState, job: &Job) -> Result<Vec<u8>, String> {
+    const MAX_VISION_BYTES: usize = 2 * 1024 * 1024;
+    // 1. Try 384px JPEG from ristretto
+    let ristretto_url = format!(
+        "{}/thumbnails/{}?path={}&w=384&h=384&format=jpeg&etag={}",
+        state.config.ristretto_url.trim_end_matches('/'),
+        urlencoding::encode(&job.node_id),
+        urlencoding::encode(&job.path),
+        urlencoding::encode(&job.etag),
+    );
+    if let Ok(resp) = state
+        .client
+        .get(&ristretto_url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(b) = resp.bytes().await {
+                if !b.is_empty() && b.len() <= MAX_VISION_BYTES {
+                    return Ok(b.to_vec());
+                }
+            }
+        }
+    }
+    // 2. Fallback: fetch original from boiler if <= 2 MB
+    if job.size > MAX_VISION_BYTES as u64 {
+        return Err("image exceeds 2 MB and ristretto thumbnail unavailable".to_string());
+    }
+    let rel = if job.path.starts_with('/') {
+        job.path.clone()
+    } else {
+        format!("/{}", job.path)
+    };
+    let encoded = mokkabarista_core::dav_path::encode_path(&rel);
+    let url = format!("{}/dav{encoded}", state.config.boiler_url.trim_end_matches('/'));
+    let resp = state
+        .client
+        .get(&url)
+        .bearer_auth(&state.config.boiler_auth_token)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("boiler image fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("boiler returned HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("boiler read failed: {e}"))?;
+    if bytes.len() > MAX_VISION_BYTES {
+        return Err("image exceeds 2 MB limit".to_string());
+    }
+    Ok(bytes.to_vec())
 }
 
 async fn download_to_temp(
