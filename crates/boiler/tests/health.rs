@@ -291,9 +291,21 @@ async fn health_endpoint_aggregates_services_enforces_admin_and_runs_repairs() {
     assert!(rebuilt.started);
 
     // Changing the admin password in DB clears default_auth_pass even though config.auth_pass == "admin"
+    // and immediately rejects the old seed password (no env fallback bypass).
     storage
         .reset_user_password("admin", "new-strong-password-123")
         .unwrap();
+    let old_pw_res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/admin/health")
+                .header(header::AUTHORIZATION, auth("admin", "admin"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old_pw_res.status(), StatusCode::UNAUTHORIZED);
     let res = app
         .clone()
         .oneshot(
@@ -327,4 +339,105 @@ fn cli_dotenv_parser_reads_auth_token() {
         Some("http://localhost:8080")
     );
     let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn session_login_logout_and_rate_limiting_work() {
+    let (app, _storage, dir) = make_app(None, None, true);
+
+    // 1. Login creates a server-side mb_ses_ token
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "10.0.0.1")
+                .body(Body::from(
+                    serde_json::json!({"username": "admin", "password": "strong-pass-123"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let token = body["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("mb_ses_"));
+
+    // 2. Session token authenticates /api/me
+    let me_res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_res.status(), StatusCode::OK);
+
+    // 3. Logout revokes the session server-side
+    let out_res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/auth/logout")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out_res.status(), StatusCode::NO_CONTENT);
+
+    let me_after = app
+        .clone()
+        .oneshot(
+            Request::get("/api/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_after.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Rate limiting triggers 429 after 10 failed login attempts from the same IP+user
+    for _ in 0..10 {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", "192.0.2.99")
+                    .body(Body::from(
+                        serde_json::json!({"username": "ratelimit-user", "password": "wrong"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::post("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "192.0.2.99")
+                .body(Body::from(
+                    serde_json::json!({"username": "ratelimit-user", "password": "wrong"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked.headers().get(header::RETRY_AFTER).is_some());
+
+    let _ = std::fs::remove_dir_all(dir);
 }

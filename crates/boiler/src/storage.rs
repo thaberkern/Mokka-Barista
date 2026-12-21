@@ -100,6 +100,7 @@ impl Storage {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS nodes (
                 id TEXT PRIMARY KEY,
                 parent_id TEXT,
@@ -133,6 +134,14 @@ impl Storage {
                 last_error_at INTEGER,
                 last_error TEXT
             );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT UNIQUE NOT NULL,
@@ -1433,6 +1442,7 @@ impl Storage {
             "UPDATE users SET password_hash = ?1 WHERE id = ?2",
             params![new_hash, id],
         )?;
+        let _ = conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![id]);
         Ok(())
     }
 
@@ -1684,6 +1694,7 @@ impl Storage {
         if changed == 0 {
             return Err(StorageError::NotFound(id.to_string()));
         }
+        let _ = conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![id]);
         Ok(())
     }
 
@@ -2190,6 +2201,102 @@ impl Storage {
                 .unwrap_or_default()
         };
         hashes.iter().any(|h| verify_password("admin", h))
+    }
+
+    pub const SESSION_PREFIX: &'static str = "mb_ses_";
+    pub const SESSION_TTL_SECS: i64 = 30 * 86_400;
+
+    pub fn create_session(
+        &self,
+        user_id: &str,
+        ttl_secs: i64,
+    ) -> Result<(String, i64), StorageError> {
+        let mut raw_bytes = [0u8; 32];
+        raw_bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        raw_bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        let token = format!("{}{}", Self::SESSION_PREFIX, hex::encode(raw_bytes));
+        let token_hash = sha256_hex(token.as_bytes());
+        let now = now_unix();
+        let expires_at = now + ttl_secs;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, now, expires_at],
+        )?;
+        Ok((token, expires_at))
+    }
+
+    pub fn authenticate_session(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<UserAccount>, StorageError> {
+        if !raw_token.starts_with(Self::SESSION_PREFIX) {
+            return Ok(None);
+        }
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let now = now_unix();
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT u.id, u.username, u.display_name, u.email, u.role, u.active, u.lang, u.created_at, s.expires_at
+                 FROM sessions s
+                 JOIN users u ON u.id = s.user_id
+                 WHERE s.token_hash = ?1",
+                params![token_hash],
+                |r| {
+                    let role_str: String = r.get(4)?;
+                    let active: i64 = r.get(5)?;
+                    let lang_str: String = r.get(6)?;
+                    let expires_at: i64 = r.get(8)?;
+                    Ok((
+                        UserAccount {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            display_name: r.get(2)?,
+                            email: r.get(3)?,
+                            role: UserRole::parse(&role_str).unwrap_or(UserRole::User),
+                            active: active != 0,
+                            lang: normalize_lang(&lang_str).to_string(),
+                            created_at: r.get(7)?,
+                        },
+                        expires_at,
+                    ))
+                },
+            )
+            .optional()?;
+        match row {
+            Some((acc, expires_at)) if acc.active && expires_at > now => {
+                let _ = conn.execute(
+                    "UPDATE users SET last_seen_at = ?1 WHERE id = ?2 AND last_seen_at < ?3",
+                    params![now, acc.id, now - 60],
+                );
+                Ok(Some(acc))
+            }
+            Some((_, expires_at)) if expires_at <= now => {
+                let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash]);
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn revoke_session(&self, raw_token: &str) -> Result<(), StorageError> {
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
+        Ok(())
+    }
+
+    pub fn revoke_user_sessions(&self, user_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        Ok(())
+    }
+
+    pub fn purge_expired_sessions(&self) -> Result<u64, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now_unix()])?;
+        Ok(n as u64)
     }
 
     pub fn builtin_apps() -> Vec<AppInfo> {
@@ -3161,6 +3268,12 @@ fn compute_etag_file(path: &Path) -> std::io::Result<(u64, String)> {
     }
     let digest = hex::encode(hasher.finalize());
     Ok((size, format!("\"{}\"", &digest[..16])))
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
 }
 
 fn compute_etag(data: &[u8]) -> String {

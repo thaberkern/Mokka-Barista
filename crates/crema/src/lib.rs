@@ -494,7 +494,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/thumbnails/{node_id}", get(api_thumbnail))
         .route("/api/search", get(api_search))
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("same-origin"));
+    h.entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("SAMEORIGIN"));
+    res
 }
 
 async fn healthz() -> impl IntoResponse {
@@ -585,30 +601,81 @@ async fn login_page(
     Html(ui::render_login_html(lang, false, &next))
 }
 
+fn is_https_request(state: &AppState, headers: &HeaderMap) -> bool {
+    let forwarded_https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').next().map(str::trim).unwrap_or("").eq_ignore_ascii_case("https"));
+    forwarded_https || state.config.public_boiler_url.starts_with("https://")
+}
+
+fn build_auth_cookie(val: &str, max_age: u64, secure: bool) -> String {
+    let sec = if secure { "; Secure" } else { "" };
+    format!("{AUTH_COOKIE}={val}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{sec}")
+}
+
+#[derive(Debug, Deserialize)]
+struct BoilerLoginResponse {
+    token: String,
+}
+
+async fn create_boiler_session(
+    state: &AppState,
+    headers_map: &HeaderMap,
+    username: &str,
+    password: &str,
+) -> Result<String, StatusCode> {
+    let url = format!("{}/api/auth/login", state.config.boiler_url.trim_end_matches('/'));
+    let mut req = state.client.post(&url).json(&serde_json::json!({
+        "username": username.trim(),
+        "password": password,
+    }));
+    if let Some(xff) = headers_map.get("x-forwarded-for") {
+        req = req.header("x-forwarded-for", xff.clone());
+    }
+    if let Some(xri) = headers_map.get("x-real-ip") {
+        req = req.header("x-real-ip", xri.clone());
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => {
+            if let Ok(body) = r.json::<BoilerLoginResponse>().await {
+                return Ok(body.token);
+            }
+            Err(StatusCode::UNAUTHORIZED)
+        }
+        Ok(r) if r.status() == StatusCode::TOO_MANY_REQUESTS => Err(StatusCode::TOO_MANY_REQUESTS),
+        Ok(r) if matches!(r.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) => {
+            let creds = STANDARD.encode(format!("{}:{}", username.trim(), password));
+            let auth_header = format!("Basic {creds}");
+            if fetch_me(state, &auth_header).await.is_some() {
+                Ok(creds)
+            } else {
+                Err(StatusCode::UNAUTHORIZED)
+            }
+        }
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
 async fn login_submit(
     State(state): State<AppState>,
     headers_map: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
     let next = sanitize_next(form.next.as_deref());
-    let creds = STANDARD.encode(format!("{}:{}", form.username.trim(), form.password));
-    let auth_header = format!("Basic {creds}");
-    match fetch_me(&state, &auth_header).await {
-        Some(_) => {
+    match create_boiler_session(&state, &headers_map, &form.username, &form.password).await {
+        Ok(token) => {
             let mut res = Redirect::to(&next).into_response();
-            let cookie = format!("{AUTH_COOKIE}={creds}; Path=/; HttpOnly; SameSite=Lax");
+            let secure = is_https_request(&state, &headers_map);
+            let cookie = build_auth_cookie(&token, 30 * 86_400, secure);
             if let Ok(hv) = HeaderValue::from_str(&cookie) {
                 res.headers_mut().insert(header::SET_COOKIE, hv);
             }
             res
         }
-        None => {
+        Err(status) => {
             let lang = detect_login_lang(None, &headers_map);
-            (
-                StatusCode::UNAUTHORIZED,
-                Html(ui::render_login_html(lang, true, &next)),
-            )
-                .into_response()
+            (status, Html(ui::render_login_html(lang, true, &next))).into_response()
         }
     }
 }
@@ -844,8 +911,12 @@ async fn profile_change_password(
     match resp {
         Ok(r) if r.status().is_success() => {
             let mut res = redirect_with_status("/profile", "pw_ok");
-            let new_creds = STANDARD.encode(format!("{}:{}", me.username, form.new_password));
-            let cookie = format!("{AUTH_COOKIE}={new_creds}; Path=/; HttpOnly; SameSite=Lax");
+            let new_val = match create_boiler_session(&state, &headers_map, &me.username, &form.new_password).await {
+                Ok(tok) => tok,
+                Err(_) => STANDARD.encode(format!("{}:{}", me.username, form.new_password)),
+            };
+            let secure = is_https_request(&state, &headers_map);
+            let cookie = build_auth_cookie(&new_val, 30 * 86_400, secure);
             if let Ok(hv) = HeaderValue::from_str(&cookie) {
                 res.headers_mut().insert(header::SET_COOKIE, hv);
             }
@@ -1344,12 +1415,24 @@ async fn shared_page(State(state): State<AppState>, headers_map: HeaderMap) -> R
     Html(ui::render_shared_list_html(&me, &spaces, &items, &targets)).into_response()
 }
 
-async fn logout() -> Response {
+async fn logout(State(state): State<AppState>, headers_map: HeaderMap) -> Response {
+    if let Some(auth_hdr) = extract_cookie_auth(&headers_map) {
+        if auth_hdr.starts_with("Bearer ") {
+            let url = format!("{}/api/auth/logout", state.config.boiler_url.trim_end_matches('/'));
+            let _ = state
+                .client
+                .post(&url)
+                .header(header::AUTHORIZATION, &auth_hdr)
+                .send()
+                .await;
+        }
+    }
     let mut res = Redirect::to("/login").into_response();
-    res.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_static("mokka_auth=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"),
-    );
+    let secure = is_https_request(&state, &headers_map);
+    let cookie = build_auth_cookie("", 0, secure);
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(header::SET_COOKIE, hv);
+    }
     res
 }
 
@@ -2688,6 +2771,9 @@ fn extract_cookie_auth(headers_map: &HeaderMap) -> Option<String> {
         let trimmed = part.trim();
         if let Some(val) = trimmed.strip_prefix(&format!("{AUTH_COOKIE}=")) {
             if !val.is_empty() {
+                if val.starts_with("mb_ses_") {
+                    return Some(format!("Bearer {val}"));
+                }
                 return Some(format!("Basic {val}"));
             }
         }

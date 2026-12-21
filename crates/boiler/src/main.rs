@@ -78,6 +78,8 @@ async fn main() {
                 mokkabarista_boiler::notes::purge_expired_notes(&store3, cutoff)
             })
             .await;
+            let store4 = janitor.clone();
+            let _ = tokio::task::spawn_blocking(move || store4.purge_expired_sessions()).await;
         }
     });
 

@@ -21,6 +21,9 @@ async fn start_boiler() -> (String, std::path::PathBuf) {
         wopi_src_url: "http://boiler:8080".to_string(),
     };
     let storage = Storage::open(&config.data_dir).unwrap();
+    storage
+        .ensure_seed_admin(&config.auth_user, &config.auth_pass)
+        .unwrap();
     let app = build_router(AppState {
         config,
         storage,

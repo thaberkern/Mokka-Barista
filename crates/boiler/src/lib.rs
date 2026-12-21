@@ -39,6 +39,8 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(ocs::healthz))
         .route("/status.php", get(ocs::status_php))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
         .route("/ocs/v1.php/cloud/capabilities", get(ocs::capabilities))
         .route("/ocs/v2.php/cloud/capabilities", get(ocs::capabilities))
         .route("/ocs/v1.php/cloud/user", get(ocs::ocs_user))

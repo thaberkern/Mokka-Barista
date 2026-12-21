@@ -26,6 +26,7 @@ impl StatsStore {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS metrics (
                 key TEXT PRIMARY KEY,
                 value INTEGER NOT NULL DEFAULT 0

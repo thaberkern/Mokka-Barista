@@ -1,13 +1,22 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::{
+    Json,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mokkabarista_core::model::UserRole;
+use serde::{Deserialize, Serialize};
 
-use crate::AppState;
+use crate::{AppState, storage::Storage};
+
+const RATE_LIMIT_MAX_FAILURES: usize = 10;
+const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct AuthContext {
@@ -15,6 +24,18 @@ pub struct AuthContext {
     pub username: String,
     pub role: UserRole,
     pub lang: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LoginResponse {
+    pub token: String,
+    pub expires_at: i64,
 }
 
 pub fn require_app(
@@ -29,13 +50,154 @@ pub fn require_app(
     }
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+struct LoginRateLimiter {
+    attempts: Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+impl LoginRateLimiter {
+    fn global() -> &'static Self {
+        static LIMITER: OnceLock<LoginRateLimiter> = OnceLock::new();
+        LIMITER.get_or_init(|| Self {
+            attempts: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn check(&self, key: &str) -> Result<(), u64> {
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let entry = map.entry(key.to_string()).or_default();
+        entry.retain(|t| now.duration_since(*t) < RATE_LIMIT_WINDOW);
+        if entry.len() >= RATE_LIMIT_MAX_FAILURES {
+            let oldest = entry.first().copied().unwrap_or(now);
+            let retry_after = RATE_LIMIT_WINDOW
+                .saturating_sub(now.duration_since(oldest))
+                .as_secs()
+                .max(1);
+            return Err(retry_after);
+        }
+        Ok(())
+    }
+
+    fn record_failure(&self, key: &str) {
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        // Bound memory under distributed probes by pruning empty/expired keys periodically.
+        if map.len() > 4096 {
+            map.retain(|_, v| {
+                v.retain(|t| now.duration_since(*t) < RATE_LIMIT_WINDOW);
+                !v.is_empty()
+            });
+        }
+        let entry = map.entry(key.to_string()).or_default();
+        entry.retain(|t| now.duration_since(*t) < RATE_LIMIT_WINDOW);
+        entry.push(now);
+    }
+
+    fn clear(&self, key: &str) {
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(key);
+    }
+}
+
+fn client_ip(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let t = xri.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    "direct".to_string()
+}
+
+fn rate_key(headers: &HeaderMap, username: &str) -> String {
+    format!("{}:{}", client_ip(headers), username.trim().to_ascii_lowercase())
+}
+
+fn too_many_requests(retry_after: u64) -> Response {
+    let mut res = (StatusCode::TOO_MANY_REQUESTS, "Too many failed login attempts").into_response();
+    if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, hv);
+    }
+    res
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    let key = rate_key(&headers, &req.username);
+    if let Err(retry_after) = LoginRateLimiter::global().check(&key) {
+        return too_many_requests(retry_after);
+    }
+
+    let storage = state.storage.clone();
+    let u = req.username.trim().to_string();
+    let p = req.password;
+    let auth_res = tokio::task::spawn_blocking(move || storage.authenticate_user(&u, &p)).await;
+
+    match auth_res {
+        Ok(Ok(Some(acc))) => {
+            LoginRateLimiter::global().clear(&key);
+            match state
+                .storage
+                .create_session(&acc.id, Storage::SESSION_TTL_SECS)
+            {
+                Ok((token, expires_at)) => Json(LoginResponse { token, expires_at }).into_response(),
+                Err(_) => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session").into_response()
+                }
+            }
+        }
+        _ => {
+            LoginRateLimiter::global().record_failure(&key);
+            (StatusCode::UNAUTHORIZED, "Invalid credentials").into_response()
+        }
+    }
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(auth_header) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+    {
+        if let Some(token) = auth_header.strip_prefix("Bearer ") {
+            if token.starts_with(Storage::SESSION_PREFIX) {
+                let _ = state.storage.revoke_session(token);
+            }
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 pub async fn require_auth(
     State(state): State<AppState>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path == "/healthz" || path == "/status.php" || path.starts_with("/wopi/") || path == "/mcp" {
+    if path == "/healthz"
+        || path == "/status.php"
+        || path == "/api/auth/login"
+        || path.starts_with("/wopi/")
+        || path == "/mcp"
+    {
         return next.run(req).await;
     }
 
@@ -43,9 +205,22 @@ pub async fn require_auth(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
+        .map(str::to_string)
     {
         if let Some(token) = auth_header.strip_prefix("Bearer ") {
-            if token == state.config.auth_token {
+            if token.starts_with(Storage::SESSION_PREFIX) {
+                if let Ok(Some(acc)) = state.storage.authenticate_session(token) {
+                    req.extensions_mut().insert(AuthContext {
+                        user_id: acc.id,
+                        username: acc.username,
+                        role: acc.role,
+                        lang: acc.lang,
+                    });
+                    return next.run(req).await;
+                }
+            } else if !state.config.auth_token.is_empty()
+                && constant_time_eq(token.as_bytes(), state.config.auth_token.as_bytes())
+            {
                 req.extensions_mut().insert(AuthContext {
                     user_id: "admin".to_string(),
                     username: state.config.auth_user.clone(),
@@ -58,7 +233,18 @@ pub async fn require_auth(
             if let Ok(decoded) = STANDARD.decode(encoded.trim()) {
                 if let Ok(creds) = String::from_utf8(decoded) {
                     if let Some((user, pass)) = creds.split_once(':') {
-                        if let Ok(Some(acc)) = state.storage.authenticate_user(user, pass) {
+                        let key = rate_key(req.headers(), user);
+                        if let Err(retry_after) = LoginRateLimiter::global().check(&key) {
+                            return too_many_requests(retry_after);
+                        }
+                        let storage = state.storage.clone();
+                        let u = user.to_string();
+                        let p = pass.to_string();
+                        if let Ok(Ok(Some(acc))) =
+                            tokio::task::spawn_blocking(move || storage.authenticate_user(&u, &p))
+                                .await
+                        {
+                            LoginRateLimiter::global().clear(&key);
                             req.extensions_mut().insert(AuthContext {
                                 user_id: acc.id,
                                 username: acc.username,
@@ -67,15 +253,7 @@ pub async fn require_auth(
                             });
                             return next.run(req).await;
                         }
-                        if user == state.config.auth_user && pass == state.config.auth_pass {
-                            req.extensions_mut().insert(AuthContext {
-                                user_id: "admin".to_string(),
-                                username: state.config.auth_user.clone(),
-                                role: UserRole::Admin,
-                                lang: "en".to_string(),
-                            });
-                            return next.run(req).await;
-                        }
+                        LoginRateLimiter::global().record_failure(&key);
                     }
                 }
             }

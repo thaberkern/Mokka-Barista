@@ -1,5 +1,5 @@
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
@@ -11,6 +11,8 @@ use mokkabarista_core::{
     protocol::headers,
 };
 use quick_xml::escape::escape;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
 
 use crate::{AppState, auth::AuthContext, storage::StorageError};
 
@@ -55,7 +57,8 @@ pub async fn handle_dav(State(state): State<AppState>, req: Request<axum::body::
             &req_headers,
             auth_ctx.as_ref(),
             method == Method::HEAD,
-        ),
+        )
+        .await,
         "MKCOL" => handle_mkcol(&state, &rel_path, auth_ctx.as_ref()),
         "PUT" => {
             let body_bytes = match axum::body::to_bytes(
@@ -239,7 +242,7 @@ fn handle_propfind(
     res
 }
 
-fn handle_get(
+async fn handle_get(
     state: &AppState,
     rel_path: &str,
     req_headers: &HeaderMap,
@@ -264,21 +267,29 @@ fn handle_get(
         return (StatusCode::METHOD_NOT_ALLOWED, "Cannot GET directory").into_response();
     }
 
-    let (_, bytes) = match state.storage.read_file(rel_path) {
-        Ok(r) => r,
-        Err(e) => return map_storage_error(e),
+    let blob_path = state.storage.blob_path(&node.id);
+    let meta = match tokio::fs::metadata(&blob_path).await {
+        Ok(m) => m,
+        Err(e) => return map_storage_error(StorageError::Io(e)),
     };
+    let total_len = meta.len() as usize;
 
-    let total_len = bytes.len();
     if let Some(range_hdr) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         match parse_byte_range(range_hdr, total_len) {
             Some((start, end)) => {
-                let slice = bytes[start..=end].to_vec();
-                let slice_len = slice.len();
+                let slice_len = end - start + 1;
                 let mut res = if head_only {
                     StatusCode::PARTIAL_CONTENT.into_response()
                 } else {
-                    (StatusCode::PARTIAL_CONTENT, slice).into_response()
+                    let mut file = match tokio::fs::File::open(&blob_path).await {
+                        Ok(f) => f,
+                        Err(e) => return map_storage_error(StorageError::Io(e)),
+                    };
+                    if let Err(e) = file.seek(std::io::SeekFrom::Start(start as u64)).await {
+                        return map_storage_error(StorageError::Io(e));
+                    }
+                    let stream = ReaderStream::new(file.take(slice_len as u64));
+                    (StatusCode::PARTIAL_CONTENT, Body::from_stream(stream)).into_response()
                 };
                 apply_node_headers(res.headers_mut(), &node);
                 res.headers_mut()
@@ -307,7 +318,12 @@ fn handle_get(
     let mut res = if head_only {
         StatusCode::OK.into_response()
     } else {
-        (StatusCode::OK, bytes).into_response()
+        let file = match tokio::fs::File::open(&blob_path).await {
+            Ok(f) => f,
+            Err(e) => return map_storage_error(StorageError::Io(e)),
+        };
+        let stream = ReaderStream::new(file);
+        (StatusCode::OK, Body::from_stream(stream)).into_response()
     };
 
     apply_node_headers(res.headers_mut(), &node);
@@ -316,7 +332,7 @@ fn handle_get(
     if let Ok(ct) = HeaderValue::from_str(&node.content_type) {
         res.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
-    if let Ok(len) = HeaderValue::from_str(&node.size.to_string()) {
+    if let Ok(len) = HeaderValue::from_str(&total_len.to_string()) {
         res.headers_mut().insert(header::CONTENT_LENGTH, len);
     }
     res

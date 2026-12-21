@@ -31,6 +31,9 @@ fn test_app() -> (
         wopi_src_url: "http://boiler:8080".to_string(),
     };
     let storage = Storage::open(&config.data_dir).unwrap();
+    storage
+        .ensure_seed_admin(&config.auth_user, &config.auth_pass)
+        .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let events = EventDispatcher::new(None, None).with_test_sink(tx);
     (
