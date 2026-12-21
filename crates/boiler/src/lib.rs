@@ -5,6 +5,7 @@ pub mod events;
 pub mod files;
 pub mod image_meta;
 pub mod mcp;
+pub mod notes;
 pub mod ocs;
 pub mod shares;
 pub mod storage;
@@ -78,6 +79,50 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/tasks/{task_id}",
             patch(tasks::update_task).delete(tasks::delete_task),
+        )
+        .route("/api/notes", get(notes::list_notes).post(notes::create_note))
+        .route(
+            "/api/notes/folders",
+            get(notes::get_folders).post(notes::create_folder),
+        )
+        .route(
+            "/api/notes/folders/{folder_id}",
+            patch(notes::update_folder).delete(notes::delete_folder),
+        )
+        .route(
+            "/api/notes/folders/{folder_id}/shares",
+            get(notes::get_folder_shares).post(notes::create_folder_share),
+        )
+        .route(
+            "/api/notes/folders/{folder_id}/shares/{share_id}",
+            delete(notes::delete_folder_share),
+        )
+        .route("/api/notes/trash/empty", post(notes::empty_notes_trash))
+        .route("/api/notes/assets/{asset_id}", get(notes::get_asset))
+        .route(
+            "/api/notes/{note_id}",
+            get(notes::get_note)
+                .put(notes::update_note)
+                .delete(notes::trash_note),
+        )
+        .route("/api/notes/{note_id}/restore", post(notes::restore_note))
+        .route("/api/notes/{note_id}/purge", delete(notes::purge_note))
+        .route(
+            "/api/notes/{note_id}/export-drive",
+            post(notes::export_note_to_drive),
+        )
+        .route(
+            "/api/notes/{note_id}/assets",
+            post(notes::upload_asset)
+                .layer(axum::extract::DefaultBodyLimit::max(notes::MAX_NOTE_ASSET_BYTES + 4096)),
+        )
+        .route(
+            "/api/notes/{note_id}/shares",
+            get(notes::get_note_shares).post(notes::create_note_share),
+        )
+        .route(
+            "/api/notes/{note_id}/shares/{share_id}",
+            delete(notes::delete_note_share),
         )
         .route("/api/me/lang", patch(shares::update_my_lang))
         .route("/api/me/usage", get(files::usage))

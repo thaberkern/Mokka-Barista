@@ -51,6 +51,11 @@ async fn main() {
                 .unwrap_or(90);
             let store2 = janitor.clone();
             let _ = tokio::task::spawn_blocking(move || store2.purge_old_mcp_audit(audit_days)).await;
+            let store3 = janitor.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                mokkabarista_boiler::notes::purge_expired_notes(&store3, cutoff)
+            })
+            .await;
         }
     });
 

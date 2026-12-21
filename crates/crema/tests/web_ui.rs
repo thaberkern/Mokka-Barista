@@ -1024,6 +1024,131 @@ async fn mcp_settings_and_admin_audit_render_correctly() {
     assert!(audit_html.contains("invoice"));
 }
 
+#[tokio::test]
+async fn notes_app_renders_three_column_layout_enforces_guard_and_pwa_manifest() {
+    let boiler = Router::new()
+        .route(
+            "/api/me",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth.contains("bm9ub3Rlczp") {
+                    axum::Json(json!({
+                        "user_id": "u-no",
+                        "username": "nonotes",
+                        "role": "user",
+                        "lang": "de",
+                        "apps": [
+                            {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true}
+                        ]
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "user_id": "u-1",
+                        "username": "alice",
+                        "role": "user",
+                        "lang": "de",
+                        "apps": [
+                            {"id": "drive", "kind": "builtin", "name": "Files", "url": "/", "icon": "folder", "sort_order": 0, "always_enabled": true},
+                            {"id": "notes", "kind": "builtin", "name": "Notes", "url": "/notes", "icon": "notes", "sort_order": 20, "always_enabled": false}
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/notes/folders",
+            get(|| async {
+                axum::Json(json!({
+                    "folders": [
+                        {"id": "f-1", "owner_id": "u-1", "name": "Rezepte", "sort_order": 0, "access": "owner", "note_count": 1, "created_at": 1, "updated_at": 1}
+                    ],
+                    "counts": {"all": 1, "pinned": 1, "shared": 0, "trash": 0},
+                    "tags": [{"tag": "kaffee", "count": 1}]
+                }))
+            }),
+        )
+        .route(
+            "/api/notes",
+            get(|| async {
+                axum::Json(json!([{
+                    "id": "n-1",
+                    "owner_id": "u-1",
+                    "folder_id": "f-1",
+                    "title": "Espresso Guide",
+                    "excerpt": "18g in 36g out",
+                    "pinned": true,
+                    "tags": ["kaffee"],
+                    "access": "owner",
+                    "version": 1,
+                    "deleted_at": null,
+                    "created_at": 1,
+                    "updated_at": 100
+                }]))
+            }),
+        );
+
+    let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b_addr = b_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(b_listener, boiler).await.unwrap() });
+    let app = build_router(AppState {
+        config: Config {
+            bind_addr: "127.0.0.1:0".to_string(),
+            boiler_url: format!("http://{b_addr}"),
+            public_boiler_url: format!("http://{b_addr}"),
+            boiler_auth_token: String::new(),
+            ristretto_url: "http://127.0.0.1:9".to_string(),
+            cupping_url: "http://127.0.0.1:9".to_string(),
+        },
+        client: reqwest::Client::new(),
+    });
+
+    let alice_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "alice:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/notes").header(header::COOKIE, &alice_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Alle Notizen"));
+    assert!(html.contains("Rezepte"));
+    assert!(html.contains("Espresso Guide"));
+    assert!(html.contains("href=\"/apps/notes/manifest.webmanifest\""));
+    assert!(html.contains("name=\"apple-mobile-web-app-title\" content=\"Notizen\""));
+
+    // Disabled notes app -> 403
+    let no_cookie = format!("mokka_auth={}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "nonotes:pw"));
+    let res = app
+        .clone()
+        .oneshot(Request::get("/notes").header(header::COOKIE, &no_cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // PWA manifest & icon
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/notes/manifest.webmanifest").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(manifest["id"], "/apps/notes");
+    assert_eq!(manifest["start_url"], "/notes");
+    assert_eq!(manifest["scope"], "/");
+
+    let res = app
+        .clone()
+        .oneshot(Request::get("/apps/notes/apple-touch-icon.png").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
 async fn post_form(app: &Router, cookie: &str, uri: &str, form: &str) -> axum::response::Response {
     app.clone()
         .oneshot(

@@ -49,6 +49,8 @@ pub struct Storage {
     oc_uploads_dir: PathBuf,
     avatars_dir: PathBuf,
     tmp_dir: PathBuf,
+    pub(crate) notes_dir: PathBuf,
+    pub(crate) note_assets_dir: PathBuf,
 }
 
 /// Trashed nodes live below this hidden folder; it never shows up in
@@ -82,11 +84,14 @@ impl Storage {
         let oc_uploads_dir = data_dir.join("oc_uploads");
         let avatars_dir = data_dir.join("avatars");
         let tmp_dir = data_dir.join("tmp");
+        let notes_dir = data_dir.join("notes");
+        let note_assets_dir = notes_dir.join("assets");
         fs::create_dir_all(&tmp_dir)?;
         fs::create_dir_all(&blobs_dir)?;
         fs::create_dir_all(&tus_dir)?;
         fs::create_dir_all(&oc_uploads_dir)?;
         fs::create_dir_all(&avatars_dir)?;
+        fs::create_dir_all(&note_assets_dir)?;
 
         let conn = Connection::open(data_dir.join("metadata.db"))?;
         conn.execute_batch(
@@ -261,6 +266,62 @@ impl Storage {
             CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
             CREATE INDEX IF NOT EXISTS idx_mcp_audit_user_time ON mcp_audit_log(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_mcp_audit_time ON mcp_audit_log(created_at DESC);
+            CREATE TABLE IF NOT EXISTS note_folders (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS notes (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                folder_id TEXT,
+                title TEXT NOT NULL,
+                excerpt TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                version INTEGER NOT NULL DEFAULT 1,
+                deleted_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS note_tags (
+                note_id TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'inline',
+                PRIMARY KEY (note_id, tag)
+            );
+            CREATE TABLE IF NOT EXISTS note_shares (
+                id TEXT PRIMARY KEY,
+                resource_kind TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                target_kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                perm TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(resource_kind, resource_id, target_kind, target_id)
+            );
+            CREATE TABLE IF NOT EXISTS note_assets (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+                note_id UNINDEXED,
+                title,
+                body,
+                tags,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            CREATE INDEX IF NOT EXISTS idx_notes_owner_del ON notes(owner_id, deleted_at, pinned DESC, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id, deleted_at);
+            CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
+            CREATE INDEX IF NOT EXISTS idx_note_assets_note ON note_assets(note_id);
             ",
         )?;
 
@@ -289,6 +350,8 @@ impl Storage {
             oc_uploads_dir,
             avatars_dir,
             tmp_dir,
+            notes_dir,
+            note_assets_dir,
         })
     }
 
@@ -1718,6 +1781,24 @@ impl Storage {
             )?;
             tx.execute("DELETE FROM task_lists WHERE owner_id = ?1", params![id])?;
             tx.execute("DELETE FROM api_tokens WHERE user_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM note_shares WHERE target_kind = 'user' AND target_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM note_tags WHERE note_id IN (SELECT id FROM notes WHERE owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM note_assets WHERE note_id IN (SELECT id FROM notes WHERE owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM notes_fts WHERE note_id IN (SELECT id FROM notes WHERE owner_id = ?1)",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM notes WHERE owner_id = ?1", params![id])?;
+            tx.execute("DELETE FROM note_folders WHERE owner_id = ?1", params![id])?;
             tx.execute("UPDATE trash SET deleted_by = ?1 WHERE deleted_by = ?2", params![new_owner_id, id])?;
             tx.execute("DELETE FROM users WHERE id = ?1", params![id])?;
             tx.commit()?;
@@ -1761,6 +1842,10 @@ impl Storage {
         tx.execute("DELETE FROM group_app_overrides WHERE group_id = ?1", params![id])?;
         tx.execute(
             "DELETE FROM task_list_shares WHERE target_kind = 'group' AND target_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM note_shares WHERE target_kind = 'group' AND target_id = ?1",
             params![id],
         )?;
         tx.execute(
@@ -1877,6 +1962,15 @@ impl Storage {
                 url: "/tasks".to_string(),
                 icon: "tasks".to_string(),
                 sort_order: 10,
+                always_enabled: false,
+            },
+            AppInfo {
+                id: "notes".to_string(),
+                kind: AppKind::Builtin,
+                name: "Notes".to_string(),
+                url: "/notes".to_string(),
+                icon: "notes".to_string(),
+                sort_order: 20,
                 always_enabled: false,
             },
         ]

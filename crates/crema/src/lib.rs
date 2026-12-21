@@ -18,6 +18,7 @@ use mokkabarista_core::{
         AdminOverview, AppInfo, CreatedApiToken, GroupInfo, McpAuditEntry, NodeKind, NodeMetadata,
         ShareEntry, SpaceInfo, TokensListResponse, TrashEntry, UserAccount,
     },
+    notes::{NoteDetail, NoteFoldersOverview, NoteSummary},
     tasks::{TaskItem, TaskListsOverview},
     wopi::WopiSessionResponse,
 };
@@ -471,6 +472,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/list/{list_id}", get(tasks_list_page))
         .route("/api/tasks", any(api_tasks_root))
         .route("/api/tasks/{*rest}", any(api_tasks_proxy))
+        .route("/notes", get(notes_page))
+        .route("/notes/folder/{folder_id}", get(notes_folder_page))
+        .route("/notes/{note_id}", get(notes_detail_page))
+        .route("/api/notes", any(api_notes_root))
+        .route("/api/notes/{*rest}", any(api_notes_proxy))
         .route("/api/zip", post(api_zip))
         .route("/api/usage", get(api_usage))
         .route("/api/image-meta", get(api_image_meta))
@@ -609,6 +615,7 @@ fn sanitize_next(raw: Option<&str>) -> String {
 }
 
 const TASKS_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B2545"/><path d="M18 33l10 10 18-20" fill="none" stroke="#3EE6B0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const NOTES_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B2545"/><rect x="17" y="14" width="30" height="36" rx="4" fill="none" stroke="#3EE6B0" stroke-width="4"/><line x1="23" y1="24" x2="41" y2="24" stroke="#3EE6B0" stroke-width="3.5" stroke-linecap="round"/><line x1="23" y1="33" x2="41" y2="33" stroke="#3EE6B0" stroke-width="3.5" stroke-linecap="round"/><line x1="23" y1="42" x2="34" y2="42" stroke="#3EE6B0" stroke-width="3.5" stroke-linecap="round"/></svg>"##;
 
 async fn app_manifest(
     Path(app_id): Path<String>,
@@ -629,6 +636,13 @@ async fn app_manifest(
                 i18n::Lang::En => "Tasks",
             },
             "/tasks",
+        ),
+        "notes" => (
+            match lang {
+                i18n::Lang::De => "Notizen",
+                i18n::Lang::En => "Notes",
+            },
+            "/notes",
         ),
         _ => return (StatusCode::NOT_FOUND, "Unknown app").into_response(),
     };
@@ -660,21 +674,21 @@ async fn app_manifest(
 }
 
 async fn app_apple_touch_icon(Path(app_id): Path<String>) -> Response {
-    if !matches!(app_id.as_str(), "drive" | "tasks") {
+    if !matches!(app_id.as_str(), "drive" | "tasks" | "notes") {
         return (StatusCode::NOT_FOUND, "Unknown app").into_response();
     }
     apple_touch_icon().await.into_response()
 }
 
 async fn app_icon_192(Path(app_id): Path<String>) -> Response {
-    if !matches!(app_id.as_str(), "drive" | "tasks") {
+    if !matches!(app_id.as_str(), "drive" | "tasks" | "notes") {
         return (StatusCode::NOT_FOUND, "Unknown app").into_response();
     }
     icon_192().await.into_response()
 }
 
 async fn app_icon_512(Path(app_id): Path<String>) -> Response {
-    if !matches!(app_id.as_str(), "drive" | "tasks") {
+    if !matches!(app_id.as_str(), "drive" | "tasks" | "notes") {
         return (StatusCode::NOT_FOUND, "Unknown app").into_response();
     }
     icon_512().await.into_response()
@@ -691,12 +705,20 @@ async fn app_favicon_svg(Path(app_id): Path<String>) -> Response {
             );
             res
         }
+        "notes" => {
+            let mut res = (StatusCode::OK, NOTES_FAVICON_SVG).into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+            );
+            res
+        }
         _ => (StatusCode::NOT_FOUND, "Unknown app").into_response(),
     }
 }
 
 async fn app_favicon_ico(Path(app_id): Path<String>) -> Response {
-    if !matches!(app_id.as_str(), "drive" | "tasks") {
+    if !matches!(app_id.as_str(), "drive" | "tasks" | "notes") {
         return (StatusCode::NOT_FOUND, "Unknown app").into_response();
     }
     favicon_ico().await.into_response()
@@ -3216,4 +3238,145 @@ async fn api_share_targets(State(state): State<AppState>, headers_map: HeaderMap
         }
         _ => json_status(StatusCode::BAD_GATEWAY, serde_json::Value::Null),
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NotesPageQuery {
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    q: String,
+}
+
+async fn notes_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Query(q): Query<NotesPageQuery>,
+) -> Response {
+    render_notes_view(&state, &headers_map, q, None, None).await
+}
+
+async fn notes_folder_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(folder_id): Path<String>,
+    Query(q): Query<NotesPageQuery>,
+) -> Response {
+    render_notes_view(&state, &headers_map, q, Some(folder_id), None).await
+}
+
+async fn notes_detail_page(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+    Path(note_id): Path<String>,
+    Query(q): Query<NotesPageQuery>,
+) -> Response {
+    render_notes_view(&state, &headers_map, q, None, Some(note_id)).await
+}
+
+async fn render_notes_view(
+    state: &AppState,
+    headers_map: &HeaderMap,
+    q: NotesPageQuery,
+    folder_id: Option<String>,
+    note_id: Option<String>,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(state, headers_map).await else {
+        let next = match (&folder_id, &note_id) {
+            (Some(fid), _) => format!("/notes/folder/{}", urlencoding::encode(fid)),
+            (_, Some(nid)) => format!("/notes/{}", urlencoding::encode(nid)),
+            _ => "/notes".to_string(),
+        };
+        return Redirect::to(&format!("/login?next={}", urlencoding::encode(&next))).into_response();
+    };
+    if !me.has_app("notes") {
+        return (StatusCode::FORBIDDEN, "Notes app is disabled for your account").into_response();
+    }
+    let base = boiler_base(state);
+    let overview: NoteFoldersOverview = match state
+        .client
+        .get(format!("{base}/api/notes/folders"))
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => NoteFoldersOverview::default(),
+    };
+    let active_view = if folder_id.is_none() {
+        Some(q.view.as_deref().unwrap_or("all"))
+    } else {
+        None
+    };
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(ref fid) = folder_id {
+        params.push(("folder_id", fid.clone()));
+    } else if let Some(v) = active_view {
+        params.push(("view", v.to_string()));
+    }
+    if !q.tag.trim().is_empty() {
+        params.push(("tag", q.tag.trim().to_string()));
+    }
+    if !q.q.trim().is_empty() {
+        params.push(("q", q.q.trim().to_string()));
+    }
+    let notes_list: Vec<NoteSummary> = match state
+        .client
+        .get(format!("{base}/api/notes"))
+        .query(&params)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let active_note: Option<NoteDetail> = if let Some(ref nid) = note_id {
+        match state
+            .client
+            .get(format!("{base}/api/notes/{}", urlencoding::encode(nid)))
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.ok(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Html(ui::render_notes_html(
+        &me,
+        &overview,
+        &notes_list,
+        active_note.as_ref(),
+        active_view,
+        folder_id.as_deref(),
+        &q.tag,
+    ))
+    .into_response()
+}
+
+async fn api_notes_root(
+    State(state): State<AppState>,
+    method: Method,
+    headers_map: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    forward_tasks_api(&state, &headers_map, method, "/api/notes", uri.query(), body).await
+}
+
+async fn api_notes_proxy(
+    State(state): State<AppState>,
+    method: Method,
+    headers_map: HeaderMap,
+    Path(rest): Path<String>,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
+    let path = format!("/api/notes/{rest}");
+    forward_tasks_api(&state, &headers_map, method, &path, uri.query(), body).await
 }

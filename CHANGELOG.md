@@ -13,6 +13,12 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.27.0] - 2026-12-21
+### Added
+- **core**: Domain-Modelle für die Notizen-App in `crates/core/src/notes.rs` (`NoteSharePerm`, `NoteFolder`, `NoteSummary`, `NoteDetail`, `NoteShare`, `NoteTagCount`, `NoteSmartCounts`, `NoteFoldersOverview`, `NoteAssetInfo`).
+- **boiler**: Eingebaute App `notes` (`/notes`, je Benutzergruppe deaktivierbar), strikt von Drive getrennter Markdown- und Bild-Speicher unter `DATA_DIR/notes/` (atomares Schreiben über tmp+rename, UUID-Dateinamen), SQLite-Tabellen (`note_folders`, `notes`, `note_tags`, `note_shares`, `note_assets`) + `notes_fts` (FTS5 mit `unicode61 remove_diacritics 2`), REST-API `/api/notes*` mit Optimistic Locking (`409 Conflict`), 30-Tage-Papierkorb inkl. periodischer Bereinigung, Magic-Bytes-geprüftem Bild-Upload (PNG/JPEG/WebP/GIF, kein SVG), Export nach Drive (`POST /api/notes/{id}/export-drive`) sowie 6 MCP-Tools (`notes_list`, `notes_search`, `notes_read`, `notes_create`, `notes_update`, `notes_trash` in `crates/boiler/src/mcp/notes.rs`).
+- **crema**: 3-Spalten-Notizen-App unter `/notes` (`crates/crema/src/ui/notes.rs`, `notes.css`, `notes.js`) mit Ordnern, Smart-Ansichten, Tags, Formatierungs-Toolbar, klickbaren Checklisten, debounced Autosave inkl. Konfliktbanner, Vorschau/Bearbeiten/Split-Modus, Paste-/Drag-&-Drop-Bildupload, Teilen-Modal, `.md`-Download/Drive-Export, XSS-sicherem Markdown-Renderer sowie eigenem PWA-/iOS-Manifest (`/apps/notes/manifest.webmanifest` und Harbor-Mint-Icon).
+
 ## [0.26.0] - 2026-12-21
 ### Added
 - **core**: Typen `ApiTokenInfo`, `CreatedApiToken`, `TokensListResponse`, `McpAuditEntry` und `ExtractedContent` für die MCP-Schnittstelle (`specs/004-mcp.md`).

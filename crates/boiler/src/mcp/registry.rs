@@ -117,6 +117,7 @@ impl McpRegistry {
             providers: vec![
                 Box::new(super::drive::DriveMcpProvider),
                 Box::new(super::tasks::TasksMcpProvider),
+                Box::new(super::notes::NotesMcpProvider),
             ],
         }
     }

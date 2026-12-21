@@ -1617,7 +1617,7 @@ async fn app_switcher_permissions_and_external_apps_crud_work() {
         serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let wiki_id = ext_app["id"].as_str().unwrap().to_string();
 
-    // User without group sees all apps (Opt-out: drive + tasks + Wiki)
+    // User without group sees all apps (Opt-out: drive + tasks + notes + Wiki)
     let res = app
         .clone()
         .oneshot(
@@ -1630,7 +1630,7 @@ async fn app_switcher_permissions_and_external_apps_crud_work() {
         .unwrap();
     let list: serde_json::Value =
         serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list.as_array().unwrap().len(), 4);
 
     // Create group g1, add alice, disable Wiki in g1
     let res = app
@@ -1707,7 +1707,7 @@ async fn app_switcher_permissions_and_external_apps_crud_work() {
         .unwrap();
     let list: serde_json::Value =
         serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list.as_array().unwrap().len(), 3);
     assert!(list.as_array().unwrap().iter().any(|a| a["id"] == "drive"));
     assert!(!list.as_array().unwrap().iter().any(|a| a["id"] == wiki_id));
 
@@ -1724,7 +1724,7 @@ async fn app_switcher_permissions_and_external_apps_crud_work() {
         .unwrap();
     let list: serde_json::Value =
         serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list.as_array().unwrap().len(), 4);
 
     // Second group g2 (Wiki enabled) -> OR semantics -> alice sees Wiki again
     let res = app
@@ -1769,7 +1769,7 @@ async fn app_switcher_permissions_and_external_apps_crud_work() {
         .unwrap();
     let list: serde_json::Value =
         serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list.as_array().unwrap().len(), 4);
 
     // Update & delete external app
     let res = app

@@ -1,4 +1,5 @@
 pub mod drive;
+pub mod notes;
 pub mod registry;
 pub mod tasks;
 

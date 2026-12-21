@@ -1,6 +1,6 @@
 # Spec 005: Notizen-App („Notizen“ / „Notes“)
 
-Status: Abgestimmt · Stand: 2026-12-21 · Baut auf: Spec 002 (`specs/002-app-switcher.md`), Spec 004 (`specs/004-mcp.md`) · Betroffen: `core`, `boiler`, `crema`
+Status: Umgesetzt (v0.27.0) · Stand: 2026-12-21 · Baut auf: Spec 002 (`specs/002-app-switcher.md`), Spec 004 (`specs/004-mcp.md`) · Betroffen: `core`, `boiler`, `crema`
 
 ## 1. Ziel
 

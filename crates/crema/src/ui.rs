@@ -5,6 +5,7 @@ use mokkabarista_core::{
         AdminOverview, AdminUserSummary, AppInfo, AppKind, CreatedApiToken, McpAuditEntry,
         ShareEntry, ShareTargetKind, SpaceInfo, TokensListResponse, UserAccount,
     },
+    notes::{NoteDetail, NoteFoldersOverview, NoteSummary},
     tasks::{TaskItem, TaskListsOverview},
     wopi::{WopiSessionResponse, is_supported_office_file},
 };
@@ -16,6 +17,7 @@ use crate::{
 };
 
 mod browser;
+pub mod notes;
 pub mod tasks;
 pub use browser::render_trash_html;
 
@@ -1298,6 +1300,10 @@ fn shell_page_with_app(
                         Lang::De => "Aufgaben",
                         Lang::En => "Tasks",
                     },
+                    "notes" => match lang {
+                        Lang::De => "Notizen",
+                        Lang::En => "Notes",
+                    },
                     _ => app.name.as_str(),
                 };
                 let ic = app_icon_svg(&app.icon);
@@ -1345,8 +1351,12 @@ fn shell_page_with_app(
                 txt.personal_space, txt.favorites_label, txt.shares_btn, txt.spaces_section
             )
         };
-        let search_action = if active_app == "tasks" { "/tasks" } else { "/" };
-        let brand_href = if active_app == "tasks" { "/tasks" } else { "/" };
+        let search_action = match active_app {
+            "tasks" => "/tasks",
+            "notes" => "/notes",
+            _ => "/",
+        };
+        let brand_href = search_action;
         let side_usage_block = if active_app == "drive" { usage_html } else { String::new() };
         format!(
             "<div class=\"app\">\
@@ -1494,6 +1504,8 @@ function toggleDetails(force){
     let pwa_app_title = match (active_app, lang) {
         ("tasks", Lang::De) => "Aufgaben",
         ("tasks", Lang::En) => "Tasks",
+        ("notes", Lang::De) => "Notizen",
+        ("notes", Lang::En) => "Notes",
         (_, Lang::De) => "Dateien",
         (_, Lang::En) => "Files",
     };
@@ -1558,6 +1570,42 @@ pub fn render_tasks_html(
         "tasks",
         &body,
         "tasks",
+        Some(&nav),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_notes_html(
+    me: &MeInfo,
+    overview: &NoteFoldersOverview,
+    notes_list: &[NoteSummary],
+    active_note: Option<&NoteDetail>,
+    active_view: Option<&str>,
+    active_folder_id: Option<&str>,
+    active_tag: &str,
+) -> String {
+    let lang = Lang::from_code(&me.lang);
+    let page_title = match lang {
+        Lang::De => "Notizen",
+        Lang::En => "Notes",
+    };
+    let nav = notes::render_notes_sidebar(overview, active_view, active_folder_id, active_tag, lang);
+    let body = notes::render_notes_main(
+        overview,
+        notes_list,
+        active_note,
+        active_view,
+        active_folder_id,
+        lang,
+    );
+    shell_page_with_app(
+        page_title,
+        Some(me),
+        &[],
+        lang,
+        "notes",
+        &body,
+        "notes",
         Some(&nav),
     )
 }
@@ -1995,6 +2043,7 @@ pub fn render_admin_html(
                     let app_label = match app.id.as_str() {
                         "drive" => match lang { Lang::De => "Dateien", Lang::En => "Files" },
                         "tasks" => match lang { Lang::De => "Aufgaben", Lang::En => "Tasks" },
+                        "notes" => match lang { Lang::De => "Notizen", Lang::En => "Notes" },
                         _ => app.name.as_str(),
                     };
                     let enabled = app.always_enabled || !g.disabled_apps.iter().any(|d| d == &app.id);
@@ -2214,6 +2263,7 @@ pub fn render_admin_html(
                     let name = match app.id.as_str() {
                         "drive" => match lang { Lang::De => "Dateien", Lang::En => "Files" },
                         "tasks" => match lang { Lang::De => "Aufgaben", Lang::En => "Tasks" },
+                        "notes" => match lang { Lang::De => "Notizen", Lang::En => "Notes" },
                         _ => app.name.as_str(),
                     };
                     let sub_suffix = if app.always_enabled {
