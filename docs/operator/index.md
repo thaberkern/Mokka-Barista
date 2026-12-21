@@ -12,7 +12,7 @@ Mokka Barista is a modular Rust workspace operated as a Docker Compose stack. Ea
 | **imagor** | `shumc/imagor` | `8000` (internal) | Fast image resizing and HEIC/JPEG/WebP rendering. |
 | **cupping** | `mokkabarista-cupping` | `8082` (internal) | Tantivy full-text search index with async extraction queue (Office, PDF, EXIF, offline reverse-geocoding, Tesseract OCR). |
 | **collabora** | `collabora/code` | `9980` | Collabora Online office suite connected via WOPI. |
-| **vision** *(optional, profile `ai`)* | `services/vision` (ONNX Runtime CPU) | `8083` (internal) | Optional local multilingual SigLIP2 embedding service for visual image search & similar photos (`small` / `base` presets). |
+| **grader** *(optional, profile `ai`)* | `services/grader` (ONNX Runtime CPU) | `8083` (internal) | Optional local multilingual SigLIP2 embedding service for visual image search & similar photos (`small` / `base` presets). |
 | **drip** | `mokkabarista-drip` | Desktop CLI | Standalone bidirectional desktop sync client (not part of `compose.yaml`). |
 
 ## Persistent Volumes
@@ -20,7 +20,7 @@ Mokka Barista is a modular Rust workspace operated as a Docker Compose stack. Ea
 - **`boiler_data`** (`/var/lib/mokkabarista/boiler` in `boiler`): SQLite database (`metadata.db`), Drive blobs (`blobs/`), TUS/chunk uploads, user avatars, and Notes Markdown/asset files (`notes/`).
 - **`ristretto_cache`** (`/var/cache/mokkabarista/ristretto` in `ristretto`): Cached thumbnails and persistent cache/error stats (`stats.sqlite`). Can be safely cleared and regenerated.
 - **`cupping_index`** (`/var/lib/mokkabarista/cupping` in `cupping`): Tantivy index, SQLite extraction cache, and `f16` visual embeddings (`jobs.sqlite`). Automatically rebuilt if cleared.
-- **`vision_models`** *(optional, profile `ai`)* (`/var/lib/mokkabarista/vision` in `vision`): Cached ONNX model weights downloaded once on first start.
+- **`grader_models`** *(optional, profile `ai`)* (`/var/lib/mokkabarista/grader` in `grader`): Cached ONNX model weights downloaded once on first start.
 
 ## Next Steps
 

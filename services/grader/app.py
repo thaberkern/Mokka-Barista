@@ -49,21 +49,21 @@ def read_rss_bytes() -> int:
     return 0
 
 
-class VisionRuntime:
+class GraderRuntime:
     def __init__(self) -> None:
-        preset_name = os.environ.get("VISION_MODEL", "small").strip().lower()
+        preset_name = os.environ.get("GRADER_MODEL", "small").strip().lower()
         if preset_name not in PRESETS:
             preset_name = "small"
         self.preset = preset_name
         cfg = PRESETS[preset_name]
-        self.repo = os.environ.get("VISION_HF_REPO", "").strip() or cfg["repo"]
+        self.repo = os.environ.get("GRADER_HF_REPO", "").strip() or cfg["repo"]
         self.model_id = cfg["model_id"]
         self.vision_file = cfg["vision_file"]
         self.text_file = cfg["text_file"]
         self.image_size = cfg["image_size"]
         self.max_len = cfg["max_len"]
         self.dim = cfg["dim"]
-        self.model_dir = Path(os.environ.get("MODEL_DIR", "/var/lib/mokkabarista/vision"))
+        self.model_dir = Path(os.environ.get("MODEL_DIR", "/var/lib/mokkabarista/grader"))
         self.threads = max(1, int(os.environ.get("OMP_NUM_THREADS", "1")))
 
         self.started_at = time.time()
@@ -179,8 +179,8 @@ class VisionRuntime:
         return vec.tolist()
 
 
-runtime = VisionRuntime()
-app = FastAPI(title="Mokka Barista Vision")
+runtime = GraderRuntime()
+app = FastAPI(title="Mokka Barista Grader")
 
 
 @app.on_event("startup")

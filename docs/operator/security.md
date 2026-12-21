@@ -11,8 +11,8 @@
 ## Network Exposure & Containers
 
 - Only `crema` (`3001`), `boiler` (`8080`), and `collabora` (`9980`) need to be reachable through your [Reverse Proxy](/operator/reverse-proxy).
-- Keep `ristretto`, `imagor`, `cupping`, and the optional `vision` service strictly on the internal Docker Compose network (no host port bindings).
-- **Non-root containers:** All Mokka Barista services (`boiler`, `crema`, `ristretto`, `cupping`, `vision`) run as an unprivileged `mokka` user (`uid 1000`, `gid 1000`) inside the container, and all Compose services configure `restart: unless-stopped`.
+- Keep `ristretto`, `imagor`, `cupping`, and the optional `grader` service strictly on the internal Docker Compose network (no host port bindings).
+- **Non-root containers:** All Mokka Barista services (`boiler`, `crema`, `ristretto`, `cupping`, `grader`) run as an unprivileged `mokka` user (`uid 1000`, `gid 1000`) inside the container, and all Compose services configure `restart: unless-stopped`.
 - **Global security headers:** `crema` sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `X-Frame-Options: SAMEORIGIN` by default (plus CSP sandboxing on inline file downloads).
 
 ## Personal Access Tokens & MCP

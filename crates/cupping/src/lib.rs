@@ -295,11 +295,11 @@ async fn embed_query_text(state: &AppState, query: &str) -> Option<Vec<f32>> {
     if !state.config.extract_visual || state.vectors.is_empty() || query.trim().is_empty() {
         return None;
     }
-    let url = format!("{}/embed/text", state.config.vision_url.trim_end_matches('/'));
+    let url = format!("{}/embed/text", state.config.grader_url.trim_end_matches('/'));
     let resp = state
         .client
         .post(&url)
-        .timeout(Duration::from_secs(state.config.vision_timeout_secs.min(10)))
+        .timeout(Duration::from_secs(state.config.grader_timeout_secs.min(10)))
         .json(&EmbedTextReq { text: query })
         .send()
         .await
@@ -382,7 +382,7 @@ async fn search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> 
         };
         let raw = state
             .vectors
-            .search(&qvec, state.config.vision_min_score, limit, None);
+            .search(&qvec, state.config.grader_min_score, limit, None);
         let hits = enrich_visual_hits(&state, raw);
         let total = hits.len();
         return Json(SearchResponse {
@@ -402,7 +402,7 @@ async fn search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> 
         if let Some(qvec) = embed_query_text(&state, &q.q).await {
             let raw = state
                 .vectors
-                .search(&qvec, state.config.vision_min_score, limit, None);
+                .search(&qvec, state.config.grader_min_score, limit, None);
             let visual_hits = enrich_visual_hits(&state, raw);
             if !visual_hits.is_empty() {
                 let hits = merge_hybrid_hits(text_res.hits, visual_hits, limit);
@@ -436,7 +436,7 @@ async fn similar_photos(
     };
     let raw = state.vectors.search(
         &vec,
-        state.config.vision_similar_min_score,
+        state.config.grader_similar_min_score,
         limit,
         Some(&node_id),
     );

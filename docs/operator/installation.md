@@ -16,7 +16,7 @@ cd Mokka-Barista
 ./scripts/install.sh
 ```
 
-The script checks Docker/Compose, creates `.env` with generated `AUTH_TOKEN`, `IMAGOR_SECRET`, and `WOPI_SECRET` values, optionally asks whether to enable the **local visual image search** (`vision` AI profile with hardware detection & model recommendation), builds the containers sequentially, and starts the stack.
+The script checks Docker/Compose, creates `.env` with generated `AUTH_TOKEN`, `IMAGOR_SECRET`, and `WOPI_SECRET` values, optionally asks whether to enable the **local visual image search** (`grader` AI profile with hardware detection & model recommendation), builds the containers sequentially, and starts the stack.
 
 ## Optional Visual Image Search (`scripts/ai.sh`)
 
@@ -30,12 +30,12 @@ You can enable, disable, or switch the local CPU visual image search model at an
 ./scripts/ai.sh disable
 ```
 
-| Preset (`VISION_MODEL`) | Min. Server RAM (total) | `vision` Container RAM | Min. CPU | Disk (Weights) | Typical Speed (CPU) |
+| Preset (`GRADER_MODEL`) | Min. Server RAM (total) | `grader` Container RAM | Min. CPU | Disk (Weights) | Typical Speed (CPU) |
 |---|---|---|---|---|---|
 | **`small`** *(Recommended)* | **4 GB** | ~500–700 MB | 2 cores (x86_64 / ARM64) | ~500 MB | ~0.3–1.0 s / photo |
 | **`base`** *(Higher detail, 384 px)* | **6–8 GB** | ~1.2–1.8 GB | 4 cores (x86_64 / ARM64) | ~1.5 GB | ~1.0–2.5 s / photo |
 
-Without activation (`COMPOSE_PROFILES=ai` + `EXTRACT_VISUAL=true`), the `vision` container is neither built nor started.
+Without activation (`COMPOSE_PROFILES=ai` + `EXTRACT_VISUAL=true`), the `grader` container is neither built nor started.
 
 ## Manual Installation
 

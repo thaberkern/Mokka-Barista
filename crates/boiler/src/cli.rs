@@ -446,7 +446,7 @@ fn print_report(r: &SystemHealthReport) {
     }
 
     if let Some(ref vs) = r.visual_search {
-        println!("Visual Search (vision):");
+        println!("Visual Search (grader):");
         println!(
             "  Model:  {} (preset: {}, dim: {}, ready: {})   RAM: {}",
             vs.model,

@@ -2945,7 +2945,7 @@ fn render_health_tab(
             .as_deref()
             .map(|e| {
                 format!(
-                    "<p class=\"muted\" style=\"font-size:.82rem;margin:6px 0 0\">vision: {}</p>",
+                    "<p class=\"muted\" style=\"font-size:.82rem;margin:6px 0 0\">grader: {}</p>",
                     html_escape(e)
                 )
             })
@@ -2962,7 +2962,7 @@ fn render_health_tab(
                  <div><div class=\"k\">RAM (RSS)</div><div class=\"v\">{}</div></div>\
                  <div><div class=\"k\">{}</div><div class=\"v\">{} · {}</div></div>\
                </div>{last_err}</div>",
-            if de { "Bildinhaltssuche (vision)" } else { "Visual Image Search (vision)" },
+            if de { "Bildinhaltssuche (grader)" } else { "Visual Image Search (grader)" },
             if de { "Modell (Preset)" } else { "Model (Preset)" },
             html_escape(&vs.model),
             html_escape(&vs.preset),

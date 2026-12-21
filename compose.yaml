@@ -13,7 +13,7 @@ services:
       CREMA_URL: http://crema:3001
       COLLABORA_URL: http://collabora:9980
       EXTRACT_VISUAL: ${EXTRACT_VISUAL:-false}
-      VISION_URL: ${VISION_URL:-http://vision:8083}
+      GRADER_URL: ${GRADER_URL:-http://grader:8083}
       # Adresse, unter der Collabora boiler erreicht (WOPISrc)
       WOPI_SRC_URL: http://boiler:8080
       WOPI_SECRET: ${WOPI_SECRET:-dev-wopi-secret}
@@ -118,8 +118,8 @@ services:
       OCR_MIN_CONFIDENCE: ${OCR_MIN_CONFIDENCE:-60}
       OCR_PDF_MAX_PAGES: ${OCR_PDF_MAX_PAGES:-10}
       EXTRACT_VISUAL: ${EXTRACT_VISUAL:-false}
-      VISION_URL: ${VISION_URL:-http://vision:8083}
-      VISION_MIN_SCORE: ${VISION_MIN_SCORE:-0.22}
+      GRADER_URL: ${GRADER_URL:-http://grader:8083}
+      GRADER_MIN_SCORE: ${GRADER_MIN_SCORE:-0.22}
     volumes:
       - cupping_index:/var/lib/mokkabarista/cupping
     expose:
@@ -156,18 +156,18 @@ services:
     healthcheck:
       disable: true
 
-  vision:
+  grader:
     profiles: ["ai"]
     restart: unless-stopped
     build:
-      context: ./services/vision
+      context: ./services/grader
     environment:
       BIND_ADDR: 0.0.0.0:8083
-      MODEL_DIR: /var/lib/mokkabarista/vision
-      VISION_MODEL: ${VISION_MODEL:-small}
-      OMP_NUM_THREADS: ${VISION_THREADS:-1}
+      MODEL_DIR: /var/lib/mokkabarista/grader
+      GRADER_MODEL: ${GRADER_MODEL:-small}
+      OMP_NUM_THREADS: ${GRADER_THREADS:-1}
     volumes:
-      - vision_models:/var/lib/mokkabarista/vision
+      - grader_models:/var/lib/mokkabarista/grader
     expose:
       - "8083"
     deploy:
@@ -186,4 +186,4 @@ volumes:
   boiler_data:
   ristretto_cache:
   cupping_index:
-  vision_models:
+  grader_models:

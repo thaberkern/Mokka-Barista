@@ -49,7 +49,7 @@ for service in boiler crema ristretto cupping; do
   docker compose build "${service}"
 done
 if grep -qE '^COMPOSE_PROFILES=.*\bai\b' .env 2>/dev/null; then
-  docker compose build vision
+  docker compose build grader
 fi
 
 echo "[4/4] Starte Stack im Hintergrund..."

@@ -106,16 +106,16 @@ print_status() {
   local profiles visual model
   profiles="$(get_env_val COMPOSE_PROFILES)"
   visual="$(get_env_val EXTRACT_VISUAL)"
-  model="$(get_env_val VISION_MODEL)"
-  echo "=== KI-Bildinhaltssuche Status ==="
+  model="$(get_env_val GRADER_MODEL)"
+  echo "=== KI-Bildinhaltssuche Status (grader) ==="
   echo "  EXTRACT_VISUAL:   ${visual:-false}"
   echo "  COMPOSE_PROFILES: ${profiles:-<leer>}"
-  echo "  VISION_MODEL:     ${model:-small}"
+  echo "  GRADER_MODEL:     ${model:-small}"
   echo
   print_hardware_and_models
   if command -v docker >/dev/null 2>&1; then
     echo
-    docker compose --profile ai ps vision 2>/dev/null || true
+    docker compose --profile ai ps grader 2>/dev/null || true
   fi
 }
 
@@ -128,7 +128,7 @@ enable_visual() {
   fi
 
   local prev_model ram_mb
-  prev_model="$(get_env_val VISION_MODEL)"
+  prev_model="$(get_env_val GRADER_MODEL)"
   ram_mb="$(detect_ram_mb)"
   if [[ "${model}" == "base" && "${ram_mb}" -gt 0 && "${ram_mb}" -lt 5800 ]]; then
     echo "WARNUNG: Für 'base' werden mind. 6 GB Server-RAM empfohlen (erkannt: $(( ram_mb / 1024 )) GB)."
@@ -136,8 +136,8 @@ enable_visual() {
 
   add_compose_profile "ai"
   set_env_val "EXTRACT_VISUAL" "true"
-  set_env_val "VISION_MODEL" "${model}"
-  echo "Konfiguration in .env gespeichert: COMPOSE_PROFILES=ai, EXTRACT_VISUAL=true, VISION_MODEL=${model}"
+  set_env_val "GRADER_MODEL" "${model}"
+  echo "Konfiguration in .env gespeichert: COMPOSE_PROFILES=ai, EXTRACT_VISUAL=true, GRADER_MODEL=${model}"
 
   if [[ "${skip_apply}" == "true" ]]; then
     return 0
@@ -148,9 +148,9 @@ enable_visual() {
     return 0
   fi
 
-  echo "Baue und starte vision, cupping und boiler..."
-  docker compose build vision
-  docker compose up -d vision cupping boiler
+  echo "Baue und starte grader, cupping und boiler..."
+  docker compose build grader
+  docker compose up -d grader cupping boiler
 
   if [[ -n "${prev_model}" && "${prev_model}" != "${model}" && -t 0 ]]; then
     echo
@@ -169,15 +169,15 @@ disable_visual() {
   echo "Konfiguration in .env aktualisiert: KI-Bildinhaltssuche deaktiviert."
 
   if command -v docker >/dev/null 2>&1; then
-    docker compose --profile ai stop vision 2>/dev/null || true
-    docker compose --profile ai rm -f vision 2>/dev/null || true
+    docker compose --profile ai stop grader 2>/dev/null || true
+    docker compose --profile ai rm -f grader 2>/dev/null || true
     docker compose up -d cupping boiler 2>/dev/null || true
     if [[ -t 0 ]]; then
       echo
-      read -r -p "Heruntergeladene Modellgewichte (Volume vision_models) ebenfalls löschen? [j/N]: " ans
+      read -r -p "Heruntergeladene Modellgewichte (Volume grader_models) ebenfalls löschen? [j/N]: " ans
       case "${ans}" in
         j|J|ja|JA|y|Y|yes|YES)
-          docker volume rm "$(basename "${ROOT_DIR}")_vision_models" 2>/dev/null || true
+          docker volume rm "$(basename "${ROOT_DIR}")_grader_models" 2>/dev/null || true
           ;;
       esac
     fi
@@ -247,7 +247,7 @@ Ohne Parameter startet das interaktive Menü.
 Kommandos:
   status               Aktuellen KI-Status und Hardware-Eignung anzeigen
   enable [small|base]  KI-Bildsuche aktivieren und Modell setzen (Standard: small)
-  disable              KI-Bildsuche deaktivieren und vision-Container stoppen
+  disable              KI-Bildsuche deaktivieren und grader-Container stoppen
 EOF
       exit 0
       ;;

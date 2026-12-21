@@ -5,7 +5,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 mokka \
     && useradd --uid 1000 --gid 1000 --home-dir /var/lib/mokkabarista --shell /sbin/nologin mokka \
-    && mkdir -p /var/lib/mokkabarista/vision \
+    && mkdir -p /var/lib/mokkabarista/grader \
     && chown -R mokka:mokka /var/lib/mokkabarista
 
 WORKDIR /app

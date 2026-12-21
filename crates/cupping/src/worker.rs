@@ -325,13 +325,13 @@ async fn handle_upsert(state: &AppState, job: &Job) {
 }
 
 #[derive(serde::Deserialize)]
-struct VisionHealthz {
+struct GraderHealthz {
     model: String,
     ready: bool,
 }
 
 #[derive(serde::Deserialize)]
-struct VisionEmbedResp {
+struct GraderEmbedResp {
     model: String,
     dim: u32,
     vector: Vec<f32>,
@@ -352,7 +352,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
     if !state.config.extract_visual || !is_visual_image(job) {
         return;
     }
-    let base = state.config.vision_url.trim_end_matches('/');
+    let base = state.config.grader_url.trim_end_matches('/');
     let hz_url = format!("{base}/healthz");
     let active_model = match state
         .client
@@ -361,7 +361,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
         .send()
         .await
     {
-        Ok(r) if r.status().is_success() => match r.json::<VisionHealthz>().await {
+        Ok(r) if r.status().is_success() => match r.json::<GraderHealthz>().await {
             Ok(h) if h.ready && !h.model.is_empty() => h.model,
             _ => return,
         },
@@ -387,7 +387,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
     };
 
     let embed_url = format!("{base}/embed/image");
-    let timeout = Duration::from_secs(state.config.vision_timeout_secs);
+    let timeout = Duration::from_secs(state.config.grader_timeout_secs);
     match state
         .client
         .post(&embed_url)
@@ -396,7 +396,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => match resp.json::<VisionEmbedResp>().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<GraderEmbedResp>().await {
             Ok(mut out) if !out.vector.is_empty() => {
                 crate::vectors::normalize_l2(&mut out.vector);
                 let f16_bytes = crate::vectors::encode_f16_vec(&out.vector);
@@ -423,7 +423,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
                     &job.node_id,
                     &job.etag,
                     &active_model,
-                    &format!("invalid vision response: {e}"),
+                    &format!("invalid grader response: {e}"),
                 );
             }
         },
@@ -432,7 +432,7 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
                 &job.node_id,
                 &job.etag,
                 &active_model,
-                &format!("vision HTTP {}", resp.status().as_u16()),
+                &format!("grader HTTP {}", resp.status().as_u16()),
             );
         }
         Err(e) => {
@@ -440,14 +440,14 @@ async fn maybe_embed_image(state: &AppState, job: &Job) {
                 &job.node_id,
                 &job.etag,
                 &active_model,
-                &format!("vision request failed: {e}"),
+                &format!("grader request failed: {e}"),
             );
         }
     }
 }
 
 async fn fetch_scaled_image(state: &AppState, job: &Job) -> Result<Vec<u8>, String> {
-    const MAX_VISION_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_GRADER_BYTES: usize = 2 * 1024 * 1024;
     // 1. Try 384px JPEG from ristretto
     let ristretto_url = format!(
         "{}/thumbnails/{}?path={}&w=384&h=384&format=jpeg&etag={}",
@@ -465,14 +465,14 @@ async fn fetch_scaled_image(state: &AppState, job: &Job) -> Result<Vec<u8>, Stri
     {
         if resp.status().is_success() {
             if let Ok(b) = resp.bytes().await {
-                if !b.is_empty() && b.len() <= MAX_VISION_BYTES {
+                if !b.is_empty() && b.len() <= MAX_GRADER_BYTES {
                     return Ok(b.to_vec());
                 }
             }
         }
     }
     // 2. Fallback: fetch original from boiler if <= 2 MB
-    if job.size > MAX_VISION_BYTES as u64 {
+    if job.size > MAX_GRADER_BYTES as u64 {
         return Err("image exceeds 2 MB and ristretto thumbnail unavailable".to_string());
     }
     let rel = if job.path.starts_with('/') {
@@ -497,7 +497,7 @@ async fn fetch_scaled_image(state: &AppState, job: &Job) -> Result<Vec<u8>, Stri
         .bytes()
         .await
         .map_err(|e| format!("boiler read failed: {e}"))?;
-    if bytes.len() > MAX_VISION_BYTES {
+    if bytes.len() > MAX_GRADER_BYTES {
         return Err("image exceeds 2 MB limit".to_string());
     }
     Ok(bytes.to_vec())

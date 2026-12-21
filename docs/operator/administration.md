@@ -16,9 +16,9 @@ The top cards on `/admin` provide a live operational snapshot:
 
 Mokka Barista provides a unified aggregated health report (`GET /api/admin/health`) available both in the **System Health** admin tab (`/admin?tab=health`) and on the server console:
 
-- **Overall status (`ok` / `degraded` / `down`)** with per-service latency, version, and uptime (`boiler`, `crema`, `cupping`, `ristretto`, `imagor`, `collabora`, plus `vision` when `EXTRACT_VISUAL=true`).
+- **Overall status (`ok` / `degraded` / `down`)** with per-service latency, version, and uptime (`boiler`, `crema`, `cupping`, `ristretto`, `imagor`, `collabora`, plus `grader` when `EXTRACT_VISUAL=true`).
 - **Indexing & OCR (`cupping`):** indexed count, queue breakdown (`due` vs. retry `backoff`), failed count with recent error details, worker/DB stats, and active extractors.
-- **Visual Image Search (`vision`, when active):** model/preset, readiness, RSS memory usage, embedded/pending/failed photo counts, and text query counters.
+- **Visual Image Search (`grader`, when active):** model/preset, readiness, RSS memory usage, embedded/pending/failed photo counts, and text query counters.
 - **Storage & Uploads (`boiler`):** volume disk usage (`DATA_DIR` with warnings at 85% / 95%), SQLite DB sizes, file/folder/trash/share counts, and active vs. stale TUS uploads (> 24 h).
 - **Thumbnails & Events (`ristretto`):** persistent SQLite cache hits/misses, disk usage, `imagor` errors, and persistent internal event delivery failures.
 - **Operational Security Warnings:** detects active default secrets (`AUTH_TOKEN`, `WOPI_SECRET`) and checks against SQLite whether the `admin` account still uses the default seed password `"admin"`.
@@ -53,7 +53,7 @@ All backend services expose lightweight internal health/status endpoints wired i
 - `crema`: `GET /healthz`
 - `ristretto`: `GET /healthz`, `GET /status` (persistent cache & `imagor` stats)
 - `cupping`: `GET /healthz`, `GET /status` (queue, extractors, recent failures, visual stats)
-- `vision` *(optional)*: `GET /healthz`, `GET /status` (model readiness, RSS, embedding counters)
+- `grader` *(optional)*: `GET /healthz`, `GET /status` (model readiness, RSS, embedding counters)
 
 Run `./scripts/smoke_compose.sh` to verify all health checks and core workflows end to end.
 

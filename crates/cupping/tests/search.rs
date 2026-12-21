@@ -74,10 +74,10 @@ fn test_state(boiler_url: String) -> (AppState, Router, std::path::PathBuf) {
         pdf_max_pages: 50,
         geocode_data_path: None,
         extract_visual: false,
-        vision_url: "http://127.0.0.1:0".to_string(),
-        vision_min_score: 0.22,
-        vision_similar_min_score: 0.70,
-        vision_timeout_secs: 10,
+        grader_url: "http://127.0.0.1:0".to_string(),
+        grader_min_score: 0.22,
+        grader_similar_min_score: 0.70,
+        grader_timeout_secs: 10,
     };
     let state = AppState::open(config).unwrap();
     let app = build_router(state.clone());
@@ -237,10 +237,10 @@ async fn event_queue_cache_move_delete_status_and_rebuild_work() {
         pdf_max_pages: 50,
         geocode_data_path: None,
         extract_visual: false,
-        vision_url: "http://127.0.0.1:0".to_string(),
-        vision_min_score: 0.22,
-        vision_similar_min_score: 0.70,
-        vision_timeout_secs: 10,
+        grader_url: "http://127.0.0.1:0".to_string(),
+        grader_min_score: 0.22,
+        grader_similar_min_score: 0.70,
+        grader_timeout_secs: 10,
     })
     .unwrap();
     assert_eq!(downloads.load(Ordering::SeqCst), 1);
@@ -425,7 +425,7 @@ async fn visual_search_embedding_cache_hybrid_similar_and_rebuild_work() {
     let embed_calls = Arc::new(AtomicUsize::new(0));
     let embed_calls_c = embed_calls.clone();
 
-    let mock_vision = Router::new()
+    let mock_grader = Router::new()
         .route(
             "/healthz",
             get(|| async {
@@ -470,9 +470,9 @@ async fn visual_search_embedding_cache_hybrid_similar_and_rebuild_work() {
     let v_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let v_addr = v_listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(v_listener, mock_vision).await.unwrap();
+        axum::serve(v_listener, mock_grader).await.unwrap();
     });
-    let vision_url = format!("http://{v_addr}");
+    let grader_url = format!("http://{v_addr}");
 
     let mock_boiler = Router::new().route(
         "/dav/{*path}",
@@ -512,10 +512,10 @@ async fn visual_search_embedding_cache_hybrid_similar_and_rebuild_work() {
         pdf_max_pages: 50,
         geocode_data_path: None,
         extract_visual: true,
-        vision_url,
-        vision_min_score: 0.22,
-        vision_similar_min_score: 0.70,
-        vision_timeout_secs: 10,
+        grader_url,
+        grader_min_score: 0.22,
+        grader_similar_min_score: 0.70,
+        grader_timeout_secs: 10,
     };
     let state = AppState::open(config).unwrap();
     let app = build_router(state.clone());

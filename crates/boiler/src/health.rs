@@ -82,18 +82,18 @@ pub async fn get_health(
     let visual_enabled = std::env::var("EXTRACT_VISUAL")
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let vision_url = if visual_enabled {
+    let grader_url = if visual_enabled {
         Some(
-            std::env::var("VISION_URL")
+            std::env::var("GRADER_URL")
                 .ok()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "http://vision:8083".to_string()),
+                .unwrap_or_else(|| "http://grader:8083".to_string()),
         )
     } else {
         None
     };
 
-    let (cupping_res, ristretto_res, crema_res, collabora_res, vision_res) = tokio::join!(
+    let (cupping_res, ristretto_res, crema_res, collabora_res, grader_res) = tokio::join!(
         probe_cupping(&client, cupping_url.as_deref()),
         probe_ristretto(&client, ristretto_url.as_deref()),
         probe_simple(&client, "crema", crema_url.as_deref(), "/healthz"),
@@ -103,7 +103,7 @@ pub async fn get_health(
             collabora_url.as_deref(),
             "/hosting/discovery"
         ),
-        probe_vision(&client, vision_url.as_deref()),
+        probe_grader(&client, grader_url.as_deref()),
     );
 
     let mut services = Vec::new();
@@ -141,13 +141,13 @@ pub async fn get_health(
     if let Some(svc) = collabora_res {
         services.push(svc);
     }
-    let (vision_svc, mut visual_search) = vision_res;
+    let (grader_svc, mut visual_search) = grader_res;
     if let (Some(vs), Some(idx)) = (visual_search.as_mut(), indexing.as_ref()) {
         vs.visual_indexed = idx.visual_indexed;
         vs.visual_pending = idx.visual_pending;
         vs.visual_failed = idx.visual_failed;
     }
-    if let Some(svc) = vision_svc {
+    if let Some(svc) = grader_svc {
         services.push(svc);
     }
 
@@ -333,7 +333,7 @@ pub async fn rebuild_visual(
     }
 }
 
-async fn probe_vision(
+async fn probe_grader(
     client: &Client,
     base: Option<&str>,
 ) -> (Option<ServiceHealth>, Option<VisualSearchHealth>) {
@@ -348,7 +348,7 @@ async fn probe_vision(
             match resp.json::<VisualSearchHealth>().await {
                 Ok(vs) => {
                     let svc = ServiceHealth {
-                        name: "vision".to_string(),
+                        name: "grader".to_string(),
                         status: if vs.ready {
                             HealthLevel::Ok
                         } else {
@@ -371,7 +371,7 @@ async fn probe_vision(
                 }
                 Err(e) => (
                     Some(ServiceHealth {
-                        name: "vision".to_string(),
+                        name: "grader".to_string(),
                         status: HealthLevel::Degraded,
                         latency_ms: Some(latency_ms),
                         version: None,
@@ -384,7 +384,7 @@ async fn probe_vision(
         }
         Ok(resp) => (
             Some(ServiceHealth {
-                name: "vision".to_string(),
+                name: "grader".to_string(),
                 status: HealthLevel::Down,
                 latency_ms: Some(t0.elapsed().as_millis() as u64),
                 version: None,
@@ -395,7 +395,7 @@ async fn probe_vision(
         ),
         Err(e) => (
             Some(ServiceHealth {
-                name: "vision".to_string(),
+                name: "grader".to_string(),
                 status: HealthLevel::Down,
                 latency_ms: Some(t0.elapsed().as_millis() as u64),
                 version: None,

@@ -48,22 +48,22 @@ All services are configured via environment variables in `.env` (loaded automati
 | `OCR_MIN_CONFIDENCE` | `60` | Minimum TSV word confidence (0–100) for OCR tokens. |
 | `OCR_PDF_MAX_PAGES` | `10` | Maximum pages rendered with `pdftoppm` for scanned PDFs. |
 | `GEOCODE_DATA_PATH` | *(unset)* | Optional path to a GeoNames `cities15000.txt` file (falls back to built-in city table). |
-| `EXTRACT_VISUAL` | `false` | Enable optional local visual image search embeddings via `vision` (also set `COMPOSE_PROFILES=ai`). |
-| `VISION_URL` | `http://vision:8083` | Internal URL of the optional `vision` container. |
-| `VISION_MIN_SCORE` | `0.22` | Minimum cosine similarity score for visual text-to-image search hits. |
-| `VISION_SIMILAR_MIN_SCORE` | `0.70` | Minimum cosine similarity score for `GET /similar/{node_id}`. |
-| `VISION_TIMEOUT_SECS` | `30` | Timeout in seconds for `vision` embedding requests. |
+| `EXTRACT_VISUAL` | `false` | Enable optional local visual image search embeddings via `grader` (also set `COMPOSE_PROFILES=ai`). |
+| `GRADER_URL` | `http://grader:8083` | Internal URL of the optional `grader` container. |
+| `GRADER_MIN_SCORE` | `0.22` | Minimum cosine similarity score for visual text-to-image search hits. |
+| `GRADER_SIMILAR_MIN_SCORE` | `0.70` | Minimum cosine similarity score for `GET /similar/{node_id}`. |
+| `GRADER_TIMEOUT_SECS` | `30` | Timeout in seconds for `grader` embedding requests. |
 
-## `vision` (Optional Local Visual Image Search, Profile `ai`)
+## `grader` (Optional Local Visual Image Search, Profile `ai`)
 
 Enabled only when `COMPOSE_PROFILES=ai` and `EXTRACT_VISUAL=true` are set (or via `./scripts/ai.sh`):
 
 | Variable | Default | Description |
 |---|---|---|
-| `COMPOSE_PROFILES` | *(unset)* | Set to `ai` to include the `vision` container in `docker compose`. |
-| `VISION_MODEL` | `small` | Model preset: `small` (SigLIP2 224px INT8, ~500–700 MB RAM) or `base` (SigLIP2 384px INT8, ~1.2–1.8 GB RAM). |
-| `VISION_THREADS` | `1` | `OMP_NUM_THREADS` for ONNX Runtime CPU inference. |
-| `VISION_HF_REPO` | *(preset default)* | Optional override for the Hugging Face ONNX repository. |
+| `COMPOSE_PROFILES` | *(unset)* | Set to `ai` to include the `grader` container in `docker compose`. |
+| `GRADER_MODEL` | `small` | Model preset: `small` (SigLIP2 224px INT8, ~500–700 MB RAM) or `base` (SigLIP2 384px INT8, ~1.2–1.8 GB RAM). |
+| `GRADER_THREADS` | `1` | `OMP_NUM_THREADS` for ONNX Runtime CPU inference. |
+| `GRADER_HF_REPO` | *(preset default)* | Optional override for the Hugging Face ONNX repository. |
 
 ## `collabora` (Collabora Online)
 
