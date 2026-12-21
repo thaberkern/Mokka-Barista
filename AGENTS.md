@@ -18,6 +18,11 @@ All Rust components live in a single Cargo workspace (`Cargo.toml` at repo root)
 
 - **One shared SemVer version** (ADR-006): the version lives only in `[workspace.package]` of the root `Cargo.toml`; every crate uses `version.workspace = true`. When bumping it, add one entry `## [<version>] - <date>` to `CHANGELOG.md`, prefixing each item with the affected component in bold (e.g. `**crema**:`). Release tags are `v<version>`.
 
+## Specs
+
+- Feature specifications live in `specs/` and are named with a zero-padded 3-digit sequential number before the slug: `specs/<NNN>-<name>.md` (e.g., `specs/001-inhaltsindexierung.md`, matching `ADR-001` numbering in `ARCHITECTURE.md`).
+- Start each spec's heading with `# Spec <NNN>: <Title>` and write specs in German.
+
 ## Protocol & Compatibility
 
 - **OpenCloud file-transfer compatibility**: Design and verify file-transfer endpoints and semantics in `mokkabarista-core` / `mokkabarista-boiler` / `mokkabarista-drip` to remain protocol-compatible with OpenCloud rather than inventing custom transfer protocols.

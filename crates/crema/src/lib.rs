@@ -134,6 +134,8 @@ pub struct LangForm {
 pub struct BrowseQuery {
     #[serde(default)]
     pub q: String,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,6 +315,27 @@ pub struct SearchHit {
     pub content_type: String,
     pub size: u64,
     pub score: f32,
+    #[serde(default)]
+    pub matched_in: Vec<String>,
+    #[serde(default)]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchIndexStatus {
+    pub indexed: u64,
+    pub queued: u64,
+    pub failed: u64,
+    #[serde(default)]
+    pub extractors: SearchExtractorsStatus,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SearchExtractorsStatus {
+    pub text: bool,
+    pub ocr: bool,
+    pub pdf: bool,
+    pub office: bool,
 }
 
 fn default_etag() -> String {
@@ -1024,7 +1047,7 @@ async fn browse_root(
     let Some((auth_hdr, me)) = require_session(&state, &headers_map).await else {
         return Redirect::to("/login").into_response();
     };
-    render_browse(&state, &auth_hdr, &me, "/", &q.q).await
+    render_browse(&state, &auth_hdr, &me, "/", &q.q, q.scope.as_deref()).await
 }
 
 async fn browse_subpath(
@@ -1037,7 +1060,7 @@ async fn browse_subpath(
         return Redirect::to("/login").into_response();
     };
     let rel = normalize_rel(&path);
-    render_browse(&state, &auth_hdr, &me, &rel, &q.q).await
+    render_browse(&state, &auth_hdr, &me, &rel, &q.q, q.scope.as_deref()).await
 }
 
 async fn render_browse(
@@ -1046,11 +1069,13 @@ async fn render_browse(
     me: &MeInfo,
     current_path: &str,
     search_q: &str,
+    search_scope: Option<&str>,
 ) -> Response {
     let spaces = fetch_spaces(state, auth_hdr).await;
     let trimmed_q = search_q.trim();
     if !trimmed_q.is_empty() {
-        let mut hits = fetch_search(state, trimmed_q)
+        let scope = search_scope.unwrap_or("all");
+        let mut hits = fetch_search(state, trimmed_q, scope)
             .await
             .unwrap_or_else(|_| SearchResponse {
                 query: trimmed_q.to_string(),
@@ -1058,7 +1083,7 @@ async fn render_browse(
                 hits: Vec::new(),
             });
         filter_search_hits(state, auth_hdr, &mut hits).await;
-        return Html(ui::render_search_html(me, &spaces, trimmed_q, &hits)).into_response();
+        return Html(ui::render_search_html(me, &spaces, trimmed_q, scope, &hits)).into_response();
     }
 
     let entries = match fetch_propfind(state, auth_hdr, current_path).await {
@@ -1479,12 +1504,30 @@ async fn admin_page(
         _ => AdminOverview::default(),
     };
     let spaces = fetch_spaces(&state, &auth_hdr).await;
+    let search_status = fetch_search_status(&state).await;
     let tab = match q.tab.as_deref() {
         Some("groups") => "groups",
         Some("spaces") => "spaces",
         _ => "users",
     };
-    Html(ui::render_admin_html(&me, &spaces, &overview, tab, q.status.as_deref())).into_response()
+    Html(ui::render_admin_html(
+        &me,
+        &spaces,
+        &overview,
+        search_status.as_ref(),
+        tab,
+        q.status.as_deref(),
+    ))
+    .into_response()
+}
+
+async fn fetch_search_status(state: &AppState) -> Option<SearchIndexStatus> {
+    let url = format!("{}/status", state.config.cupping_url.trim_end_matches('/'));
+    let resp = state.client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<SearchIndexStatus>().await.ok()
 }
 
 async fn admin_create_user(
@@ -2045,7 +2088,8 @@ async fn api_search(
     headers_map: HeaderMap,
     Query(q): Query<BrowseQuery>,
 ) -> Response {
-    match fetch_search(&state, &q.q).await {
+    let scope = q.scope.as_deref().unwrap_or("all");
+    match fetch_search(&state, &q.q, scope).await {
         Ok(mut res) => {
             if let Some(auth_hdr) = extract_cookie_auth(&headers_map) {
                 filter_search_hits(&state, &auth_hdr, &mut res).await;
@@ -2146,11 +2190,16 @@ async fn fetch_propfind(
     Ok(parse_propfind_xml(&xml, &rel))
 }
 
-async fn fetch_search(state: &AppState, query: &str) -> Result<SearchResponse, String> {
+async fn fetch_search(
+    state: &AppState,
+    query: &str,
+    scope: &str,
+) -> Result<SearchResponse, String> {
     let url = format!(
-        "{}/search?q={}",
+        "{}/search?q={}&scope={}",
         state.config.cupping_url.trim_end_matches('/'),
-        urlencoding::encode(query)
+        urlencoding::encode(query),
+        urlencoding::encode(scope)
     );
     let resp = state
         .client

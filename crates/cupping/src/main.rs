@@ -1,6 +1,5 @@
 use mokkabarista_core::ServiceInfo;
-use mokkabarista_cupping::{AppState, build_router, config::Config, index::SearchIndex};
-use reqwest::Client;
+use mokkabarista_cupping::{AppState, build_router, config::Config, worker};
 
 #[tokio::main]
 async fn main() {
@@ -9,15 +8,11 @@ async fn main() {
         version: env!("CARGO_PKG_VERSION"),
     };
     let config = Config::from_env();
-    let index =
-        SearchIndex::open(&config.index_dir).expect("failed to initialize cupping search index");
     let bind_addr = config.bind_addr.clone();
+    let state = AppState::open(config).expect("failed to initialize cupping state");
+    worker::spawn_background_tasks(state.clone());
 
-    let app = build_router(AppState {
-        config,
-        index,
-        client: Client::new(),
-    });
+    let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .expect("failed to bind cupping listener");

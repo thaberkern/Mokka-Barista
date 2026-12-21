@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use axum::{
     Router,
     body::Body,
@@ -6,16 +9,41 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use mokkabarista_core::events::JobEvent;
-use mokkabarista_cupping::{AppState, build_router, config::Config, index::SearchIndex};
-use reqwest::Client;
+use mokkabarista_cupping::{AppState, build_router, config::Config, worker};
 use serde_json::Value;
 use tower::ServiceExt;
 
-async fn start_mock_boiler() -> String {
-    let app = Router::new().route(
-        "/dav/docs/espresso.md",
-        get(|| async { (StatusCode::OK, "Dark roast single origin espresso notes") }),
-    );
+async fn start_mock_boiler(downloads: Arc<AtomicUsize>) -> String {
+    let dl = downloads.clone();
+    let app = Router::new()
+        .route(
+            "/dav/docs/espresso.md",
+            get(move || {
+                let dl = dl.clone();
+                async move {
+                    dl.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "Dark roast single origin espresso notes")
+                }
+            }),
+        )
+        .route(
+            "/dav/docs/broken.txt",
+            get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+        )
+        .route(
+            "/api/image-meta",
+            get(|| async {
+                axum::Json(serde_json::json!({
+                    "width": 4000,
+                    "height": 3000,
+                    "taken_at": "2023-05-06 14:20:00",
+                    "camera_make": "Canon",
+                    "camera_model": "EOS R6",
+                    "lens": "RF 50mm",
+                    "gps": { "latitude": 48.1351, "longitude": 11.5820, "altitude": 520.0 }
+                }))
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -24,32 +52,40 @@ async fn start_mock_boiler() -> String {
     format!("http://{addr}")
 }
 
-fn test_app(boiler_url: String) -> (Router, std::path::PathBuf) {
+fn test_state(boiler_url: String) -> (AppState, Router, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("mokka_cupping_test_{}", uuid::Uuid::new_v4()));
     let config = Config {
         bind_addr: "127.0.0.1:0".to_string(),
         index_dir: dir.clone(),
         boiler_url,
         boiler_auth_token: "dev-token".to_string(),
+        ristretto_url: "http://127.0.0.1:0".to_string(),
         max_index_bytes: 1024 * 1024,
+        extract_workers: 1,
+        commit_interval_ms: 50,
+        extract_timeout_secs: 10,
+        extract_office: true,
+        extract_pdf: true,
+        extract_ocr: false,
+        extract_photo_meta: true,
+        ocr_languages: "deu+eng+spa".to_string(),
+        ocr_min_confidence: 60.0,
+        ocr_pdf_max_pages: 10,
+        pdf_max_pages: 50,
+        geocode_data_path: None,
     };
-    let index = SearchIndex::open(&config.index_dir).unwrap();
-    (
-        build_router(AppState {
-            config,
-            index,
-            client: Client::new(),
-        }),
-        dir,
-    )
+    let state = AppState::open(config).unwrap();
+    let app = build_router(state.clone());
+    (state, app, dir)
 }
 
 #[tokio::test]
-async fn event_indexing_search_and_deletion_work() {
-    let boiler_url = start_mock_boiler().await;
-    let (app, dir) = test_app(boiler_url);
+async fn event_queue_cache_move_delete_status_and_rebuild_work() {
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let boiler_url = start_mock_boiler(downloads.clone()).await;
+    let (state, app, dir) = test_state(boiler_url.clone());
 
-    // Emit FileUpserted event
+    // 1. Emit FileUpserted -> enqueued immediately
     let evt = serde_json::to_vec(&JobEvent::FileUpserted {
         node_id: "node-42".to_string(),
         path: "/docs/espresso.md".to_string(),
@@ -63,45 +99,176 @@ async fn event_indexing_search_and_deletion_work() {
         .oneshot(
             Request::post("/events")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(evt))
+                .body(Body::from(evt.clone()))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 
-    // Search by body content ("roast")
+    // Status shows 1 queued before worker drains
     let res = app
         .clone()
-        .oneshot(Request::get("/search?q=roast").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    let json: Value = serde_json::from_slice(&body).unwrap();
+    let st: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st["queued"], 1);
+
+    worker::drain_ready_jobs(&state).await;
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
+    // Status shows 1 indexed, 0 queued
+    let res = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let st: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st["indexed"], 1);
+    assert_eq!(st["queued"], 0);
+    assert_eq!(st["failed"], 0);
+
+    // Search by body ("roast") and partial filename ("espr")
+    let res = app
+        .clone()
+        .oneshot(Request::get("/search?q=roast&scope=content").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let json: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(json["total"], 1);
     assert_eq!(json["hits"][0]["node_id"], "node-42");
-    assert_eq!(json["hits"][0]["name"], "espresso.md");
+    assert!(json["hits"][0]["snippet"].as_str().unwrap().contains('\u{1}'));
 
-    // Search by partial filename ("espr" -> "espresso.md")
+    // scope=name should NOT match body-only word "roast"
+    let res = app
+        .clone()
+        .oneshot(Request::get("/search?q=roast&scope=name").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let json: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(json["total"], 0);
+
     let res = app
         .clone()
         .oneshot(Request::get("/search?q=espr").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    let json: Value = serde_json::from_slice(&body).unwrap();
+    let json: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(json["total"], 1);
-    assert_eq!(json["hits"][0]["name"], "espresso.md");
 
-    // Delete via FileDeleted event
-    let del = serde_json::to_vec(&JobEvent::FileDeleted {
+    // 2. Second FileUpserted with same ETag -> cache hit, NO download!
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::post("/events")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(evt))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    worker::drain_ready_jobs(&state).await;
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
+    // 3. NodeMoved -> updates path/name with ZERO downloads, body stays searchable!
+    let mv = serde_json::to_vec(&JobEvent::NodeMoved {
         node_id: "node-42".to_string(),
-        path: "/docs/espresso.md".to_string(),
+        old_path: "/docs/espresso.md".to_string(),
+        new_path: "/archive/ristretto_notes.md".to_string(),
     })
     .unwrap();
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::post("/events")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(mv))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    worker::drain_ready_jobs(&state).await;
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
     let res = app
+        .clone()
+        .oneshot(Request::get("/search?q=roast").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let json: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(json["total"], 1);
+    assert_eq!(json["hits"][0]["path"], "/archive/ristretto_notes.md");
+    assert_eq!(json["hits"][0]["name"], "ristretto_notes.md");
+
+    // 4. Schema version mismatch rebuilds Tantivy from `extracted` without re-downloading!
+    drop(state);
+    drop(app);
+    std::fs::write(dir.join("schema_version"), "1").unwrap();
+    let reopened = AppState::open(Config {
+        bind_addr: "127.0.0.1:0".to_string(),
+        index_dir: dir.clone(),
+        boiler_url: boiler_url.clone(),
+        boiler_auth_token: "dev-token".to_string(),
+        ristretto_url: "http://127.0.0.1:0".to_string(),
+        max_index_bytes: 1024 * 1024,
+        extract_workers: 1,
+        commit_interval_ms: 50,
+        extract_timeout_secs: 10,
+        extract_office: true,
+        extract_pdf: true,
+        extract_ocr: false,
+        extract_photo_meta: true,
+        ocr_languages: "deu+eng+spa".to_string(),
+        ocr_min_confidence: 60.0,
+        ocr_pdf_max_pages: 10,
+        pdf_max_pages: 50,
+        geocode_data_path: None,
+    })
+    .unwrap();
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+    let res = reopened.index.search("roast", 10).unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.hits[0].path, "/archive/ristretto_notes.md");
+
+    // 5. Failed download schedules backoff, file still findable by name
+    let app2 = build_router(reopened.clone());
+    let broken = serde_json::to_vec(&JobEvent::FileUpserted {
+        node_id: "node-err".to_string(),
+        path: "/docs/broken.txt".to_string(),
+        content_type: "text/plain".to_string(),
+        size: 10,
+        etag: "\"e2\"".to_string(),
+    })
+    .unwrap();
+    let _ = app2
+        .clone()
+        .oneshot(
+            Request::post("/events")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(broken))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    worker::drain_ready_jobs(&reopened).await;
+    let res = reopened.index.search("broken", 10).unwrap();
+    assert_eq!(res.total, 1);
+
+    // 6. Delete removes from index and extracted
+    let del = serde_json::to_vec(&JobEvent::FileDeleted {
+        node_id: "node-42".to_string(),
+        path: "/archive/ristretto_notes.md".to_string(),
+    })
+    .unwrap();
+    let _ = app2
         .clone()
         .oneshot(
             Request::post("/events")
@@ -111,18 +278,33 @@ async fn event_indexing_search_and_deletion_work() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    worker::drain_ready_jobs(&reopened).await;
+    let res = reopened.index.search("roast", 10).unwrap();
+    assert_eq!(res.total, 0);
 
-    // Search again -> 0 hits
-    let res = app
+    // 7. Photo EXIF + offline reverse-geocoding search ("Canon", "munchen")
+    let photo = serde_json::to_vec(&JobEvent::FileUpserted {
+        node_id: "node-img".to_string(),
+        path: "/photos/trip.jpg".to_string(),
+        content_type: "image/jpeg".to_string(),
+        size: 12345,
+        etag: "\"img1\"".to_string(),
+    })
+    .unwrap();
+    let _ = app2
         .clone()
-        .oneshot(Request::get("/search?q=roast").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::post("/events")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(photo))
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    let json: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["total"], 0);
+    worker::drain_ready_jobs(&reopened).await;
+    let res = reopened.index.search("munchen", 10).unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.hits[0].node_id, "node-img");
 
     let _ = std::fs::remove_dir_all(dir);
 }

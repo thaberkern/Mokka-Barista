@@ -1,6 +1,6 @@
-# Spec: Inhaltsindexierung für Fotos, PDF und Office
+# Spec 001: Inhaltsindexierung für Fotos, PDF und Office
 
-Status: Entwurf · Stand: 2026-12-21 · Betroffen: `cupping`, `boiler` (klein), `crema`, `core`, `Dockerfile`, `compose.yaml`
+Status: Umgesetzt (v0.23.0) · Stand: 2026-12-21 · Betroffen: `cupping`, `boiler` (klein), `crema`, `core`, `Dockerfile`, `compose.yaml`
 
 ## 1. Ziel
 
@@ -55,7 +55,6 @@ Dabei aufgefallene Mängel, die diese Spec mitbehebt:
 ## 4. Nicht-Ziele
 
 - Inhaltliche Bildsuche („Hund am Strand“) per KI-Modell; das ist ein eigener, späterer Schritt.
-- Ortsnamen aus GPS-Koordinaten (Reverse-Geocoding). Dafür bräuchte es einen externen Dienst oder große Ortsdaten; die Datenschutzfrage wäre separat zu klären.
 - Handschrifterkennung.
 - Text aus Audio und Video.
 - Indexierung im Papierkorb; der bleibt ausgeschlossen wie bisher.
@@ -214,7 +213,7 @@ Zusätzlich gibt `GET /status` Folgendes zurück:
 | `EXTRACT_PDF` | `true` | PDF-Text |
 | `EXTRACT_OFFICE` | `true` | Office-Text |
 | `EXTRACT_PHOTO_META` | `true` | EXIF als Suchtext |
-| `OCR_LANGUAGES` | `deu+eng` | Tesseract-Sprachen; weitere Sprachpakete müssen im Image sein |
+| `OCR_LANGUAGES` | `deu+eng+spa` | Tesseract-Sprachen (`tesseract-ocr-deu`, `tesseract-ocr-eng`, `tesseract-ocr-spa`) |
 | `OCR_MIN_CONFIDENCE` | `60` | Wörter darunter werden verworfen |
 | `OCR_PDF_MAX_PAGES` | `10` | OCR-Seiten bei gescannten PDFs |
 | `PDF_MAX_PAGES` | `200` | Textseiten bei PDFs |
@@ -242,7 +241,7 @@ cupping:
   build:
     args:
       CRATE: mokkabarista-cupping
-      EXTRA_APT: "tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils"
+      EXTRA_APT: "tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng tesseract-ocr-spa poppler-utils"
   deploy:
     resources:
       limits:
@@ -297,10 +296,10 @@ Der Healthcheck bleibt `/healthz`. Fehlt ein Programm, startet cupping trotzdem 
 
 Jeder Schritt erhöht die Versionen der betroffenen Crates und bekommt einen CHANGELOG-Eintrag. Neue Umgebungsvariablen kommen ins README.
 
-## 9. Offene Fragen
+## 9. Getroffene Entscheidungen
 
-1. **Hervorhebung im Snippet:** Soll cupping HTML mit `<b>` liefern (Tantivy-Standard) oder neutrale Markierungen? Empfehlung: Markierungen, weil crema dann alles selbst escaped.
-2. **Weitere OCR-Sprachen:** Reichen `deu+eng`? Jede Sprache kostet etwa 10–15 MB Image und etwas Laufzeit.
-3. **HEIC:** iPhone-Fotos. Tesseract liest HEIC nicht direkt. Umwandlung über ristretto/imagor, sofern imagor HEIC kann (prüfen), sonst `libheif-examples` (`heif-convert`) im cupping-Image.
-4. **Neuaufbau beim ersten Start:** Mit OCR kann das bei großen Fotobeständen Stunden dauern. Reicht `EXTRACT_WORKERS=1` mit niedriger Priorität, oder soll es ein Zeitfenster geben, etwa nur nachts?
-5. **Reverse-Geocoding** (Ortsnamen aus GPS durchsuchbar) ist bewusst Nicht-Ziel. Soll es später mit Offline-Daten (z. B. GeoNames cities15000, ~3 MB) kommen?
+1. **Hervorhebung im Snippet:** Neutrale Markierungen (`\u{1}…\u{2}`); `crema` escaped alles selbst und wandelt nur die Marker in `<mark>` um.
+2. **OCR-Sprachen:** Deutsch, Englisch und Spanisch (`deu+eng+spa`).
+3. **HEIC:** Umwandlung zu JPEG über `ristretto`/`imagor` (kein zusätzliches Paket im `cupping`-Image).
+4. **Erstaufbau bei großen Fotobeständen:** `EXTRACT_WORKERS=1` mit niedriger CPU-Priorität (`nice`), ohne separates Zeitfenster.
+5. **Reverse-Geocoding:** Wird direkt mit umgesetzt (komplett offline mit lokalen Ortsdaten, z. B. GeoNames `cities15000`, sodass Ortsnamen aus GPS-Koordinaten im `photo`-Feld durchsuchbar werden).

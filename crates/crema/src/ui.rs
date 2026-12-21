@@ -6,7 +6,7 @@ use mokkabarista_core::{
 };
 
 use crate::{
-    MeInfo, SearchResponse, ShareTargets, SharedItem,
+    MeInfo, SearchIndexStatus, SearchResponse, ShareTargets, SharedItem,
     dav_client::DavEntry,
     i18n::{AdminTexts, Lang, Texts, admin_t, browser_text, t},
 };
@@ -1672,6 +1672,7 @@ pub fn render_admin_html(
     me: &MeInfo,
     spaces: &[SpaceInfo],
     overview: &AdminOverview,
+    search_status: Option<&SearchIndexStatus>,
     tab: &str,
     status: Option<&str>,
 ) -> String {
@@ -1693,12 +1694,36 @@ pub fn render_admin_html(
                <div class=\"stat-value\">{value}</div><div class=\"stat-sub\">{sub}</div></div>"
         )
     };
+    let search_card = if let Some(ss) = search_status {
+        let lbl = match lang {
+            Lang::De => "Suchindex",
+            Lang::En => "Search index",
+        };
+        let sub = match lang {
+            Lang::De => format!(
+                "{} in Warteschlange · {} Fehler · OCR: {}",
+                ss.queued,
+                ss.failed,
+                if ss.extractors.ocr { "an" } else { "aus" }
+            ),
+            Lang::En => format!(
+                "{} queued · {} failed · OCR: {}",
+                ss.queued,
+                ss.failed,
+                if ss.extractors.ocr { "on" } else { "off" }
+            ),
+        };
+        stat(DRIVE_ICON_SVG, lbl, ss.indexed.to_string(), sub)
+    } else {
+        String::new()
+    };
     let stats = format!(
-        "<div class=\"stat-grid\">{}{}{}{}</div>",
+        "<div class=\"stat-grid\">{}{}{}{}{}</div>",
         stat(USER_ICON_SVG, a.stat_users, users.len().to_string(), a.stat_active.replace("{n}", &active_users.to_string())),
         stat(USERS_ICON_SVG, a.stat_groups, overview.groups.len().to_string(), a.stat_groups_sub.replace("{n}", &memberships.to_string())),
         stat(LAYERS_ICON_SVG, a.stat_spaces, overview.spaces.len().to_string(), a.stat_spaces_sub.to_string()),
         stat(DRIVE_ICON_SVG, a.stat_storage, format_size(total_bytes), a.stat_storage_sub.to_string()),
+        search_card,
     );
 
     let tab_link = |key: &str, label: &str, count: usize| {
@@ -2251,17 +2276,73 @@ pub fn render_search_html(
     me: &MeInfo,
     spaces: &[SpaceInfo],
     query: &str,
+    scope: &str,
     res: &SearchResponse,
 ) -> String {
     let lang = Lang::from_code(&me.lang);
     let txt = t(lang);
     let q_esc = html_escape(query);
+    let q_enc = urlencoding::encode(query);
+
+    let (lbl_all, lbl_name, lbl_content, lbl_ocr) = match lang {
+        Lang::De => ("Alle", "Dateiname", "Inhalt", "Bildtext"),
+        Lang::En => ("All", "Filename", "Content", "Image text"),
+    };
+    let chip = |s: &str, lbl: &str| {
+        let active = if scope == s { " style=\"background:var(--accent);color:#fff;border-color:var(--accent)\"" } else { "" };
+        format!("<a class=\"chip-action\"{active} href=\"/?q={q_enc}&scope={s}\">{lbl}</a>")
+    };
+    let chips = format!(
+        "<div style=\"display:flex;gap:.4rem;flex-wrap:wrap;margin:.6rem 0 1rem\">{}{}{}{}</div>",
+        chip("all", lbl_all),
+        chip("name", lbl_name),
+        chip("content", lbl_content),
+        chip("ocr", lbl_ocr),
+    );
+
     let mut rows = String::new();
     for hit in &res.hits {
         let name_esc = html_escape(&hit.name);
         let path_esc = html_escape(&hit.path);
+        let mut badges = String::new();
+        for m in &hit.matched_in {
+            let label = match (m.as_str(), lang) {
+                ("content", Lang::De) => Some("Dokument"),
+                ("content", Lang::En) => Some("Document"),
+                ("ocr", Lang::De) => Some("Bildtext"),
+                ("ocr", Lang::En) => Some("Image text"),
+                ("photo", Lang::De) => Some("Fotodaten"),
+                ("photo", Lang::En) => Some("Photo info"),
+                _ => None,
+            };
+            if let Some(l) = label {
+                badges.push_str(&format!(
+                    " <span class=\"chip-action\" style=\"font-size:.7rem;padding:.1rem .4rem\">{l}</span>"
+                ));
+            }
+        }
+        let snip_html = hit
+            .snippet
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                format!(
+                    "<div class=\"muted\" style=\"font-size:.82rem;margin-top:.2rem\">{}</div>",
+                    render_snippet_html(s)
+                )
+            })
+            .unwrap_or_default();
+        let thumb = if is_image_name(&hit.name) {
+            format!(
+                "<img class=\"thumb-sm\" src=\"/api/thumbnails/{}?path={}&etag=latest\" alt=\"\" loading=\"lazy\" style=\"margin-right:.45rem;vertical-align:middle\"/>",
+                urlencoding::encode(&hit.node_id),
+                urlencoding::encode(&hit.path),
+            )
+        } else {
+            String::new()
+        };
         rows.push_str(&format!(
-            "<tr><td><a href=\"/api/download?path={}\">{name_esc}</a></td><td class=\"muted\">{path_esc}</td><td class=\"nowrap\">{}</td></tr>",
+            "<tr><td>{thumb}<a href=\"/api/download?path={}\">{name_esc}</a>{badges}{snip_html}</td><td class=\"muted\">{path_esc}</td><td class=\"nowrap\">{}</td></tr>",
             urlencoding::encode(&hit.path), format_size(hit.size)
         ));
     }
@@ -2271,10 +2352,18 @@ pub fn render_search_html(
     let body = format!(
         "<p><a class=\"chip-action\" href=\"/\">&larr; {}</a></p>\
         <h2>{} &ldquo;{q_esc}&rdquo; ({})</h2>\
+        {chips}\
         <table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
         txt.back_to_browser, txt.search_results_for, res.total, txt.col_name, txt.col_path, txt.col_size
     );
     shell_page(txt.search_title, Some(me), spaces, lang, "files", &body)
+}
+
+/// Escapes raw snippet text completely and converts only neutral markers `\u{1}…\u{2}` into `<mark>…</mark>`.
+pub fn render_snippet_html(raw: &str) -> String {
+    html_escape(raw)
+        .replace('\u{1}', "<mark>")
+        .replace('\u{2}', "</mark>")
 }
 
 /// Rückmeldung nach einer Aktion (`?status=<key>`); unbekannte Schlüssel werden ignoriert.
@@ -2987,5 +3076,14 @@ mod tests {
             resolve_target_name(ShareTargetKind::Group, "g-uuid-1", &targets),
             "Baristas"
         );
+    }
+
+    #[test]
+    fn snippet_escapes_html_and_converts_markers_to_mark() {
+        let raw = "<script>alert(1)</script> \u{1}Rechnung\u{2} 2026";
+        let html = render_snippet_html(raw);
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("<mark>Rechnung</mark>"));
     }
 }

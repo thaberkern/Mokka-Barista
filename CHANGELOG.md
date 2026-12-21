@@ -13,6 +13,32 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.23.0] - 2026-12-21
+### Added
+- **cupping**: Foto-Extraktor (`extract/image.rs`) mit EXIF-Suchtext über `boiler /api/image-meta`, Offline-Reverse-Geocoding (`extract/geocode.rs`, eingebaute Städtetabelle + optionales GeoNames `cities15000.txt` via `GEOCODE_DATA_PATH`), HEIC-/Großbild-Skalierung über `ristretto` und Tesseract-OCR (`deu+eng+spa`, `nice -n 10`, Konfidenz-Filter `OCR_MIN_CONFIDENCE=60`).
+- **cupping**: PDF-Scan-OCR (`extract/pdf.rs`): Bei PDFs mit weniger als 20 Zeichen/Seite werden die ersten `OCR_PDF_MAX_PAGES` (10) Seiten per `pdftoppm -r 200` gerendert und per Tesseract erkannt.
+- **crema**: Suchindex-Kasten im Admin-Bereich (`/admin`, liest `cupping /status`) sowie Vorschaubilder für Bildtreffer auf der Suchseite.
+- **Infra**: `Dockerfile` unterstützt `ARG EXTRA_APT`; `compose.yaml` installiert `tesseract-ocr` (`deu`, `eng`, `spa`) und `poppler-utils` im `cupping`-Container mit CPU-/RAM-Limit (`1.0` CPU, `1g` RAM).
+
+## [0.22.0] - 2026-12-21
+### Added
+- **cupping**: Office-Extraktor (`extract/office.rs`) für `docx`, `xlsx`, `pptx`, `odt`, `ods` und `odp` in reinem Rust (`zip` + `quick-xml`) inkl. Dokument-Metadaten (`docProps/core.xml`, `meta.xml`) und ZIP-Bomben-Schutz (≤ 100 MB Datei, ≤ 50 MB entpackt, ≤ 2000 Einträge).
+- **cupping**: PDF-Text-Extraktor (`extract/pdf.rs`) über `pdftotext` (`poppler-utils`) mit konfigurierbarem Seitenlimit (`PDF_MAX_PAGES=200`) und optionaler Deaktivierung (`EXTRACT_PDF`, `EXTRACT_OFFICE`).
+- **cupping**: Such-API `GET /search?q=&limit=&scope=all|name|content|ocr` liefert `matched_in` sowie Textausschnitte (`snippet`, max. 180 Zeichen) mit neutralen Markern (`\u{1}…\u{2}`).
+- **crema**: Suchseite zeigt Textausschnitte (HTML-escaped, nur `\u{1}…\u{2}` → `<mark>`), Fundstellen-Etiketten (`Dokument`, `Bildtext`, `Fotodaten`) sowie Filter-Chips (*Alle · Dateiname · Inhalt · Bildtext*).
+
+## [0.21.0] - 2026-12-21
+### Added
+- **cupping**: Persistente SQLite-Warteschlange und Extraktions-Cache unter `INDEX_DIR/jobs.sqlite` (`jobs`, `extracted`) mit asynchronem Worker und Fehler-Backoff (1 min, 10 min, 1 h, max. 3 Versuche).
+- **cupping**: Neuer Endpunkt `GET /status` mit Zählern (`indexed`, `queued`, `failed`) und aktiven Extraktoren.
+- **cupping**: Neues Tantivy-Schema v2 (`schema_version`) mit `STORED`-`body`, `ocr`, `photo`, `taken_at` (`FAST`), `etag`, ASCII-Folding-Tokenizer (`mokka_text`, z. B. „Straße“ → „strasse“) sowie automatischem Index-Neuaufbau aus `extracted` bei Schema-Wechsel.
+- **cupping**: Neue Konfigurationsvariablen `EXTRACT_WORKERS`, `COMMIT_INTERVAL_MS` und `EXTRACT_TIMEOUT_SECS`.
+### Changed
+- **cupping**: `POST /events` reiht Ereignisse sofort in die Warteschlange ein statt synchron zu indizieren; Tantivy schreibt per Sammel-Commit (`COMMIT_INTERVAL_MS` oder nach 200 Dokumenten).
+- **cupping**: Cache-Treffer bei gleicher `etag` überspringen Download und Extraktion beim Neustart von `boiler`.
+### Fixed
+- **cupping**: `NodeMoved` aktualisiert nur noch Pfad und Name im Index und Cache, ohne die Datei erneut herunterzuladen.
+
 ## [0.20.0] - 2026-12-21
 ### Added
 - **crema**: Bilder zeigen im Detailbereich und in der Seitenleiste der Vorschau ihre Foto-Metadaten: Abmessungen, Aufnahmezeit, Kamera, Objektiv, Belichtung (Zeit, Blende, ISO), Brennweite, Blitz und Software.
