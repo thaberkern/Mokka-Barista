@@ -13,6 +13,11 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.30.0] - 2026-12-21
+### Added
+- **System Health (`core`, `boiler`, `ristretto`, `cupping`, `crema`)**: System-Status- und Health-Übersicht (`specs/009-system-health.md`) inkl. Service-Checks, Cache-/Index-Statistiken, CLI-Helfern und Admin-Statusansicht.
+- **Docs**: Eigene User-Guide-Kapitel für Photo Stream, Tasks, Notes und MCP & AI Agents, Traefik-Reverse-Proxy-Anleitung, Admin-Health-Dokumentation sowie vergrößertes Hero-SVG-Logo und korrigierter GitHub-Pages-Basis-Pfad `/Mokka-Barista/`.
+
 ## [0.29.0] - 2026-12-21
 ### Added
 - **Docs**: Englische Betreiber- und Benutzerdokumentation unter `docs/` (VitePress mit lokaler Volltextsuche, Harbor-Mint-Theme in Light/Dark Mode, 8 Operator-Guide-Seiten inkl. Caddy-/Nginx-Reverse-Proxy und 7 User-Guide-Seiten) sowie automatischer GitHub-Pages-Workflow `.github/workflows/docs.yml` (`specs/007-documentation.md`).
