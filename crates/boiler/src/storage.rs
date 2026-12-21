@@ -44,6 +44,8 @@ impl From<rusqlite::Error> for StorageError {
 #[derive(Clone)]
 pub struct Storage {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    data_dir: PathBuf,
+    db_path: PathBuf,
     blobs_dir: PathBuf,
     tus_dir: PathBuf,
     oc_uploads_dir: PathBuf,
@@ -93,7 +95,8 @@ impl Storage {
         fs::create_dir_all(&avatars_dir)?;
         fs::create_dir_all(&note_assets_dir)?;
 
-        let conn = Connection::open(data_dir.join("metadata.db"))?;
+        let db_path = data_dir.join("metadata.db");
+        let conn = Connection::open(&db_path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -123,6 +126,12 @@ impl Storage {
                 file_id TEXT PRIMARY KEY,
                 lock_id TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS service_event_stats (
+                target TEXT PRIMARY KEY,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_error_at INTEGER,
+                last_error TEXT
             );
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
@@ -352,6 +361,8 @@ impl Storage {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            data_dir: data_dir.to_path_buf(),
+            db_path,
             blobs_dir,
             tus_dir,
             oc_uploads_dir,
@@ -2006,6 +2017,163 @@ impl Storage {
         Ok(AdminOverview { users: user_rows, groups, spaces: space_rows, apps })
     }
 
+    pub fn record_event_failure(&self, target: &str, message: &str) {
+        let conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let truncated: String = message.chars().take(500).collect();
+        let _ = conn.execute(
+            "INSERT INTO service_event_stats (target, failures, last_error_at, last_error)
+             VALUES (?1, 1, ?2, ?3)
+             ON CONFLICT(target) DO UPDATE SET
+               failures = failures + 1,
+               last_error_at = excluded.last_error_at,
+               last_error = excluded.last_error",
+            params![target, now, truncated],
+        );
+    }
+
+    pub fn event_delivery_health(
+        &self,
+    ) -> Result<mokkabarista_core::health::EventDeliveryHealth, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let load = |target: &str| -> (u64, Option<i64>, Option<String>) {
+            conn.query_row(
+                "SELECT failures, last_error_at, last_error FROM service_event_stats WHERE target = ?1",
+                params![target],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or((0, None, None))
+        };
+        let (cupping_failures, cupping_last_error_at, cupping_last_error) = load("cupping");
+        let (ristretto_failures, ristretto_last_error_at, ristretto_last_error) = load("ristretto");
+        Ok(mokkabarista_core::health::EventDeliveryHealth {
+            cupping_failures,
+            cupping_last_error_at,
+            cupping_last_error,
+            ristretto_failures,
+            ristretto_last_error_at,
+            ristretto_last_error,
+        })
+    }
+
+    pub fn tus_health(
+        &self,
+        stale_threshold_hours: u64,
+    ) -> Result<mokkabarista_core::health::UploadHealth, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let cutoff = now_unix() - (stale_threshold_hours as i64 * 3600);
+        let (active_tus, active_tus_bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(offset), 0) FROM tus_uploads WHERE created_at >= ?1",
+            params![cutoff],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (stale_tus, stale_tus_bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(offset), 0) FROM tus_uploads WHERE created_at < ?1",
+            params![cutoff],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(mokkabarista_core::health::UploadHealth {
+            active_tus: active_tus.max(0) as u64,
+            active_tus_bytes: active_tus_bytes.max(0) as u64,
+            stale_tus: stale_tus.max(0) as u64,
+            stale_tus_bytes: stale_tus_bytes.max(0) as u64,
+            stale_threshold_hours,
+        })
+    }
+
+    pub fn cleanup_stale_tus(
+        &self,
+        stale_threshold_hours: u64,
+    ) -> Result<mokkabarista_core::health::CleanupUploadsResult, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let cutoff = now_unix() - (stale_threshold_hours as i64 * 3600);
+        let stale: Vec<(String, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, offset FROM tus_uploads WHERE created_at < ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let mut removed = 0u64;
+        let mut freed_bytes = 0u64;
+        for (id, offset) in stale {
+            let tus_file = self.tus_dir.join(&id);
+            let file_size = fs::metadata(&tus_file)
+                .map(|m| m.len())
+                .unwrap_or(offset.max(0) as u64);
+            let _ = fs::remove_file(&tus_file);
+            conn.execute("DELETE FROM tus_uploads WHERE id = ?1", params![id])?;
+            removed += 1;
+            freed_bytes = freed_bytes.saturating_add(file_size);
+        }
+        Ok(mokkabarista_core::health::CleanupUploadsResult {
+            removed,
+            freed_bytes,
+        })
+    }
+
+    pub fn storage_health(
+        &self,
+    ) -> Result<mokkabarista_core::health::StorageHealth, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let trash_prefix = format!("{TRASH_ROOT}/");
+        let total_files: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM nodes WHERE kind = 'file' AND NOT {} AND path != ?2",
+                below(1)
+            ),
+            params![trash_prefix, TRASH_ROOT],
+            |r| r.get(0),
+        )?;
+        let total_dirs: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM nodes WHERE kind = 'directory' AND NOT {} AND path != ?2 AND path != '/'",
+                below(1)
+            ),
+            params![trash_prefix, TRASH_ROOT],
+            |r| r.get(0),
+        )?;
+        let (trash_files, trash_bytes): (i64, i64) = conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM nodes WHERE kind = 'file' AND {}",
+                below(1)
+            ),
+            params![trash_prefix],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let active_shares: i64 =
+            conn.query_row("SELECT COUNT(*) FROM shares", [], |r| r.get(0))?;
+        drop(conn);
+
+        let db_size_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        let (disk_total_bytes, disk_used_bytes, disk_free_bytes, disk_used_percent) =
+            disk_usage_for_path(&self.data_dir);
+
+        Ok(mokkabarista_core::health::StorageHealth {
+            disk_total_bytes,
+            disk_used_bytes,
+            disk_free_bytes,
+            disk_used_percent,
+            db_size_bytes,
+            total_files: total_files.max(0) as u64,
+            total_dirs: total_dirs.max(0) as u64,
+            trash_files: trash_files.max(0) as u64,
+            trash_bytes: trash_bytes.max(0) as u64,
+            active_shares: active_shares.max(0) as u64,
+        })
+    }
+
     pub fn builtin_apps() -> Vec<AppInfo> {
         vec![
             AppInfo {
@@ -3006,4 +3174,37 @@ fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+#[cfg(unix)]
+fn disk_usage_for_path(path: &Path) -> (u64, u64, u64, f32) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return (0, 0, 0, 0.0);
+    };
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return (0, 0, 0, 0.0);
+    }
+    let frsize = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    let total = (stat.f_blocks as u64).saturating_mul(frsize);
+    let free = (stat.f_bavail as u64).saturating_mul(frsize);
+    let used = total.saturating_sub(free);
+    let pct = if total > 0 {
+        (used as f64 / total as f64 * 100.0) as f32
+    } else {
+        0.0
+    };
+    (total, used, free, (pct * 10.0).round() / 10.0)
+}
+
+#[cfg(not(unix))]
+fn disk_usage_for_path(_path: &Path) -> (u64, u64, u64, f32) {
+    (0, 0, 0, 0.0)
 }

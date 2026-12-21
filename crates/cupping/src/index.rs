@@ -243,6 +243,15 @@ impl SearchIndex {
         Ok(())
     }
 
+    pub fn clear_all(&self) -> tantivy::Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        self.pending_writes.store(0, Ordering::Release);
+        writer.delete_all_documents()?;
+        writer.commit()?;
+        self.reader.reload()?;
+        Ok(())
+    }
+
     pub fn search(&self, query_str: &str, limit: usize) -> tantivy::Result<SearchResponse> {
         self.search_scoped(query_str, limit, SearchScope::All)
     }

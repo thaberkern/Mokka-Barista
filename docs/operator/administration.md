@@ -2,15 +2,26 @@
 
 Administrators (`role = admin`) can access the **Admin** area via the sidebar (`/admin`).
 
-## Dashboard Overview
+## Dashboard & Service Health Monitoring
 
-The top cards summarize:
+The top cards on `/admin` provide a live operational snapshot:
 
 - **Users** (total and active count)
 - **Groups** and total memberships
 - **Spaces** across the server
 - **Storage** used across all users
-- **Search Index** (live status from `cupping`: indexed documents, queued jobs, failed jobs, and OCR status)
+- **Search Index Health** (queried live from `cupping`'s `GET /status` with a 2-second timeout so `/admin` stays responsive even if `cupping` is restarting): shows **indexed** document count, **queued** extraction jobs, **failed** jobs, and whether **OCR** is active (`on`/`off`).
+
+### Service Health Endpoints
+
+All backend services expose lightweight health endpoints wired into `compose.yaml` Docker `healthcheck` directives:
+
+- `boiler`: `GET http://boiler:8080/healthz` and `GET /status.php`
+- `crema`: `GET http://crema:3001/healthz`
+- `ristretto`: `GET http://ristretto:8081/healthz`
+- `cupping`: `GET http://cupping:8082/healthz` and `GET /status` (JSON queue & extractor status)
+
+Run `./scripts/smoke_compose.sh` to verify all health checks and core workflows end to end.
 
 ## Users Tab
 

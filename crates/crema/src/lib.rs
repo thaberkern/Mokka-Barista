@@ -452,6 +452,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/admin/apps", post(admin_create_app))
         .route("/admin/apps/{app_id}/edit", post(admin_edit_app))
         .route("/admin/apps/{app_id}/delete", post(admin_delete_app))
+        .route("/admin/health/retry-index", post(admin_health_retry_index))
+        .route(
+            "/admin/health/cleanup-uploads",
+            post(admin_health_cleanup_uploads),
+        )
+        .route("/admin/health/rebuild-index", post(admin_health_rebuild_index))
         .route("/actions/mkdir", post(action_mkdir))
         .route("/actions/mkfile", post(action_mkfile))
         .route("/actions/upload", post(action_upload))
@@ -1818,6 +1824,7 @@ async fn admin_page(
         Some("spaces") => "spaces",
         Some("apps") => "apps",
         Some("mcp") => "mcp",
+        Some("health") => "health",
         _ => "users",
     };
     let mcp_audit: Vec<McpAuditEntry> = if tab == "mcp" {
@@ -1835,16 +1842,97 @@ async fn admin_page(
     } else {
         Vec::new()
     };
+    let health_report: Option<mokkabarista_core::health::SystemHealthReport> = if tab == "health" {
+        let hurl = format!("{}/api/admin/health", state.config.boiler_url.trim_end_matches('/'));
+        match state
+            .client
+            .get(&hurl)
+            .header(header::AUTHORIZATION, &auth_hdr)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json().await.ok(),
+            _ => None,
+        }
+    } else {
+        None
+    };
     Html(ui::render_admin_html(
         &me,
         &spaces,
         &overview,
         search_status.as_ref(),
         &mcp_audit,
+        health_report.as_ref(),
         tab,
         q.status.as_deref(),
     ))
     .into_response()
+}
+
+async fn admin_health_action(
+    state: &AppState,
+    headers_map: &HeaderMap,
+    endpoint: &str,
+    ok_status: &str,
+) -> Response {
+    let Some((auth_hdr, me)) = require_session(state, headers_map).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if me.role != "admin" {
+        return (StatusCode::FORBIDDEN, "Admin role required").into_response();
+    }
+    let url = format!("{}{}", state.config.boiler_url.trim_end_matches('/'), endpoint);
+    let ok = match state
+        .client
+        .post(&url)
+        .header(header::AUTHORIZATION, &auth_hdr)
+        .send()
+        .await
+    {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    };
+    admin_redirect("health", if ok { ok_status } else { "health_err" })
+}
+
+async fn admin_health_retry_index(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+) -> Response {
+    admin_health_action(
+        &state,
+        &headers_map,
+        "/api/admin/health/retry-index",
+        "health_retried",
+    )
+    .await
+}
+
+async fn admin_health_cleanup_uploads(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+) -> Response {
+    admin_health_action(
+        &state,
+        &headers_map,
+        "/api/admin/health/cleanup-uploads",
+        "health_cleaned",
+    )
+    .await
+}
+
+async fn admin_health_rebuild_index(
+    State(state): State<AppState>,
+    headers_map: HeaderMap,
+) -> Response {
+    admin_health_action(
+        &state,
+        &headers_map,
+        "/api/admin/health/rebuild-index",
+        "health_rebuilding",
+    )
+    .await
 }
 
 async fn fetch_search_status(state: &AppState) -> Option<SearchIndexStatus> {

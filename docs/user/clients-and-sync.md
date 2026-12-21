@@ -13,14 +13,6 @@ Find your WebDAV URL under **Settings → Connect clients** (typically `https://
 
 `mokkabarista-drip` is a standalone Rust CLI/daemon that keeps a local directory in two-way sync with `boiler` using the OpenCloud-compatible WebDAV/TUS protocol, complete with conflict handling.
 
-## AI Agents via MCP & Personal Access Tokens
+## AI Agents via MCP
 
-If MCP access is enabled for your account, open **Settings → MCP & API Tokens**:
-
-1. Click **Create new token**, enter a descriptive name (e.g. `OpenCode Laptop`), choose an expiration, and select the minimal **app scopes** you need:
-   - `drive:read`, `drive:write`
-   - `tasks:read`, `tasks:write`
-   - `notes:read`, `notes:write`
-2. Copy the plaintext token (`mb_pat_…`) or the ready-to-use **MCP client JSON snippet** — the secret is shown only once.
-3. Paste the snippet into your MCP-compatible AI client (OpenCode, Claude, Cursor) connecting over Streamable HTTP to `<PUBLIC_BOILER_URL>/mcp`.
-4. Review your **Recent MCP Activity** table under Settings at any time, or click **Revoke** to immediately invalidate a token.
+Connect AI agents (OpenCode, Claude, Cursor) safely over Streamable HTTP (`POST /mcp`) using scoped Personal Access Tokens. See the full [MCP & AI Agents](/user/mcp-ai-agents) guide for token setup, client configuration, and the complete Drive, Tasks, and Notes tool catalog.

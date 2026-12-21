@@ -327,3 +327,85 @@ async fn event_queue_cache_move_delete_status_and_rebuild_work() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn status_reports_backoff_failures_retry_and_rebuild_work() {
+    let (state, app, dir) = test_state("http://127.0.0.1:0".to_string());
+
+    state
+        .jobs
+        .enqueue_upsert("node-fail", "/broken.pdf", "application/pdf", 123, "\"ef\"")
+        .unwrap();
+    state
+        .jobs
+        .enqueue_upsert("node-due", "/ok.txt", "text/plain", 10, "\"ok\"")
+        .unwrap();
+
+    let job = state.jobs.next_ready_job(i64::MAX).unwrap().unwrap();
+    assert_eq!(job.node_id, "node-fail");
+    let now = mokkabarista_cupping::jobs::now_unix();
+    let _ = state.jobs.fail_job(&job, "err1", now).unwrap();
+
+    // Now node-fail is in backoff and node-due is immediately due
+    let st_mid = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let st_mid_json: serde_json::Value =
+        serde_json::from_slice(&st_mid.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st_mid_json["queued"], 2);
+    assert_eq!(st_mid_json["queued_due"], 1);
+    assert_eq!(st_mid_json["queued_backoff"], 1);
+
+    // Complete node-due, then fail node-fail two more times until dropped into extracted.error
+    state.jobs.complete_job("node-due").unwrap();
+    let job2 = state.jobs.next_ready_job(i64::MAX).unwrap().unwrap();
+    assert_eq!(job2.node_id, "node-fail");
+    let _ = state.jobs.fail_job(&job2, "err2", now).unwrap();
+    let job3 = state.jobs.next_ready_job(i64::MAX).unwrap().unwrap();
+    let dropped = state.jobs.fail_job(&job3, "final failure", now).unwrap();
+    assert!(dropped);
+
+    let st_res = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(st_res.status(), StatusCode::OK);
+    let st: serde_json::Value =
+        serde_json::from_slice(&st_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st["failed"], 1);
+    assert_eq!(st["recent_failures"].as_array().unwrap().len(), 1);
+    assert_eq!(st["recent_failures"][0]["path"], "/broken.pdf");
+    assert_eq!(st["recent_failures"][0]["error"], "final failure");
+
+    let retry_res = app
+        .clone()
+        .oneshot(Request::post("/admin/retry-failed").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(retry_res.status(), StatusCode::OK);
+    let retry_json: serde_json::Value =
+        serde_json::from_slice(&retry_res.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(retry_json["requeued"], 1);
+
+    let rebuild_res = app
+        .clone()
+        .oneshot(Request::post("/admin/rebuild").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(rebuild_res.status(), StatusCode::OK);
+    let st_after = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let st_after_json: serde_json::Value =
+        serde_json::from_slice(&st_after.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st_after_json["indexed"], 0);
+    assert_eq!(st_after_json["queued"], 0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

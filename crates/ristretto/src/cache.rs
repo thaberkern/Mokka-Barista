@@ -45,6 +45,27 @@ impl ThumbnailCache {
         }
     }
 
+    pub fn disk_usage(&self) -> (u64, u64) {
+        let mut files = 0u64;
+        let mut bytes = 0u64;
+        if let Ok(entries) = fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("stats.sqlite") {
+                        continue;
+                    }
+                }
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        files += 1;
+                        bytes = bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+        (files, bytes)
+    }
+
     fn entry_path(&self, node_id: &str, w: u32, h: u32, format: &str, etag: &str) -> PathBuf {
         let safe_id = sanitize_key(node_id);
         let safe_etag = sanitize_key(etag);

@@ -5,6 +5,12 @@ use mokkabarista_core::ServiceInfo;
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = mokkabarista_boiler::cli::maybe_run_cli(&args).await {
+        std::process::exit(code);
+    }
+
+    mokkabarista_boiler::health::init_start_time();
     let info = ServiceInfo {
         name: "mokkabarista-boiler",
         version: env!("CARGO_PKG_VERSION"),
@@ -14,7 +20,8 @@ async fn main() {
     storage
         .ensure_seed_admin(&config.auth_user, &config.auth_pass)
         .expect("failed to seed admin user");
-    let events = EventDispatcher::new(config.ristretto_url.clone(), config.cupping_url.clone());
+    let events = EventDispatcher::new(config.ristretto_url.clone(), config.cupping_url.clone())
+        .with_storage(storage.clone());
     if let Ok(existing_files) = storage.list_all_files() {
         for node in existing_files {
             events.emit(mokkabarista_core::events::JobEvent::FileUpserted {

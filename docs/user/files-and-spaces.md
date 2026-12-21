@@ -10,7 +10,7 @@ Use the view switcher in the toolbar to pick your preferred view — Mokka Baris
 
 - **List:** Detailed rows with file type icon, size, relative modification date, and quick actions.
 - **Grid:** Thumbnail cards for browsing visual folders.
-- **Photo Stream:** Justified gallery preserving original photo aspect ratios (no cropping), grouped by capture day (EXIF date) with sticky day headers, three density levels (**Compact**, **Medium**, **Large**), an **Include subfolders** toggle, infinite scroll, and a right-edge **year/month timeline scrubber**.
+- **Photo Stream:** Justified gallery preserving original photo aspect ratios (no cropping), grouped by capture day with sticky headers, density levels, and a right-edge timeline scrubber. See the dedicated [Photo Stream](/user/photo-stream) guide.
 
 ![Photo folder in grid view, dark mode](../screenshots/photos-grid-dark.jpg)
 

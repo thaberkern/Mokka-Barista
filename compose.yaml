@@ -9,6 +9,7 @@ services:
       DATA_DIR: /var/lib/mokkabarista/boiler
       RISTRETTO_URL: http://ristretto:8081
       CUPPING_URL: http://cupping:8082
+      CREMA_URL: http://crema:3001
       COLLABORA_URL: http://collabora:9980
       # Adresse, unter der Collabora boiler erreicht (WOPISrc)
       WOPI_SRC_URL: http://boiler:8080

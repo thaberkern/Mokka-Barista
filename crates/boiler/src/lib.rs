@@ -1,8 +1,10 @@
 pub mod admin;
 pub mod auth;
+pub mod cli;
 pub mod config;
 pub mod events;
 pub mod files;
+pub mod health;
 pub mod image_meta;
 pub mod mcp;
 pub mod notes;
@@ -165,6 +167,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/admin/users/{id}", patch(admin::update_user).delete(admin::delete_user))
         .route("/api/admin/overview", get(admin::overview))
+        .route("/api/admin/health", get(health::get_health))
+        .route("/api/admin/health/retry-index", post(health::retry_index))
+        .route(
+            "/api/admin/health/cleanup-uploads",
+            post(health::cleanup_uploads),
+        )
+        .route("/api/admin/health/rebuild-index", post(health::rebuild_index))
         .route("/api/admin/users/{id}/password", post(admin::reset_password))
         .route(
             "/api/admin/groups",

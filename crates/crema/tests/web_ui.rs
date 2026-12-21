@@ -81,6 +81,40 @@ async fn start_mock_backends() -> (String, String, String) {
             }),
         )
         .route(
+            "/api/admin/health",
+            get(|| async {
+                axum::Json(json!({
+                    "status": "degraded",
+                    "checked_at": 1700000000,
+                    "version": "0.29.0",
+                    "services": [
+                        {"name": "boiler", "status": "ok", "latency_ms": 0, "version": "0.29.0", "uptime_secs": 3600, "detail": null},
+                        {"name": "cupping", "status": "degraded", "latency_ms": 4, "version": "0.29.0", "uptime_secs": 3600, "detail": "1 failed job(s)"}
+                    ],
+                    "indexing": {
+                        "indexed": 15,
+                        "queued": 2,
+                        "queued_due": 1,
+                        "queued_backoff": 1,
+                        "failed": 1,
+                        "workers": 1,
+                        "extractors": {"text": true, "ocr": true, "pdf": true, "office": true},
+                        "ocr_languages": "deu+eng",
+                        "db_size_bytes": 4096,
+                        "recent_failures": [{"node_id": "n-1", "path": "/bad.pdf", "error": "ocr failed", "attempts": 3, "updated_at": 1700000000}]
+                    },
+                    "uploads": {"active_tus": 1, "active_tus_bytes": 1024, "stale_tus": 2, "stale_tus_bytes": 4096, "stale_threshold_hours": 24},
+                    "storage": {"disk_total_bytes": 1000000, "disk_used_bytes": 500000, "disk_free_bytes": 500000, "disk_used_percent": 50.0, "db_size_bytes": 8192, "total_files": 20, "total_dirs": 5, "trash_files": 1, "trash_bytes": 512, "active_shares": 3},
+                    "thumbnails": {"cache_files": 7, "cache_bytes": 14000, "hits": 50, "misses": 5, "imagor_errors": 0, "last_error_at": null, "last_error": null, "imagor_reachable": true},
+                    "events": {"cupping_failures": 0, "cupping_last_error_at": null, "cupping_last_error": null, "ristretto_failures": 0, "ristretto_last_error_at": null, "ristretto_last_error": null},
+                    "warnings": ["default_auth_pass"]
+                }))
+            }),
+        )
+        .route("/api/admin/health/retry-index", post(|| async { axum::Json(json!({"requeued": 1})) }))
+        .route("/api/admin/health/cleanup-uploads", post(|| async { axum::Json(json!({"removed": 2, "freed_bytes": 4096})) }))
+        .route("/api/admin/health/rebuild-index", post(|| async { axum::Json(json!({"started": true})) }))
+        .route(
             "/api/admin/users",
             post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
                 if body["username"] == "admin" {
@@ -1409,12 +1443,24 @@ async fn admin_area_shows_overview_and_reports_action_status() {
     assert!(html.contains("· schreiben"));
     assert!(!html.contains("url(x)") && html.contains("background:#143642"));
 
+    // Health tab: renders services, indexing failures, warnings, and maintenance buttons.
+    let html = get_html(&app, &cookie, "/admin?tab=health").await;
+    assert!(html.contains("Systemzustand"));
+    assert!(html.contains("/bad.pdf") && html.contains("ocr failed"));
+    assert!(html.contains("AUTH_PASS=admin"));
+    assert!(html.contains("/admin/health/retry-index"));
+    assert!(html.contains("/admin/health/cleanup-uploads"));
+    assert!(html.contains("/admin/health/rebuild-index"));
+
     // Status messages.
     let html = get_html(&app, &cookie, "/admin?tab=users&status=last_admin").await;
     assert!(html.contains("Mindestens ein aktiver Admin muss erhalten bleiben."));
 
     // Actions map boiler's answers to ?status=.
     for (uri, form, expected) in [
+        ("/admin/health/retry-index", "", "/admin?tab=health&status=health_retried"),
+        ("/admin/health/cleanup-uploads", "", "/admin?tab=health&status=health_cleaned"),
+        ("/admin/health/rebuild-index", "", "/admin?tab=health&status=health_rebuilding"),
         ("/admin/users", "username=carol&password=longenough1&confirm_password=longenough1&role=user&lang=de", "/admin?tab=users&status=user_created"),
         ("/admin/users", "username=admin&password=longenough1&confirm_password=longenough1", "/admin?tab=users&status=user_exists"),
         ("/admin/users", "username=carol&password=short&confirm_password=short", "/admin?tab=users&status=pw_short"),

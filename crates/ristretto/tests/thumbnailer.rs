@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::{
     Router,
     body::Body,
@@ -6,7 +8,9 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use mokkabarista_core::events::JobEvent;
-use mokkabarista_ristretto::{AppState, build_router, cache::ThumbnailCache, config::Config};
+use mokkabarista_ristretto::{
+    AppState, build_router, cache::ThumbnailCache, config::Config, stats::StatsStore,
+};
 use reqwest::Client;
 use tower::ServiceExt;
 
@@ -35,11 +39,14 @@ fn test_app(imagor_url: String) -> (Router, std::path::PathBuf) {
         self_url: "http://ristretto:8081".to_string(),
     };
     let cache = ThumbnailCache::open(&config.cache_dir).unwrap();
+    let stats = StatsStore::open(&config.cache_dir).unwrap();
     (
         build_router(AppState {
             config,
             cache,
+            stats,
             client: Client::new(),
+            started_at: Instant::now(),
         }),
         dir,
     )
@@ -132,6 +139,26 @@ async fn thumbnail_fetches_from_imagor_caches_and_invalidates_on_event() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+
+    // Status reports persistent hits, misses, cache files and imagor reachability
+    let res = app
+        .clone()
+        .oneshot(Request::get("/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let st: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(st["hits"], 1);
+    assert_eq!(st["misses"], 3);
+    assert_eq!(st["imagor_errors"], 0);
+    assert_eq!(st["imagor_reachable"], true);
+    assert_eq!(st["cache_files"], 2);
+
+    // Reopening StatsStore preserves counters across restarts
+    let reopened = StatsStore::open(&dir).unwrap().snapshot();
+    assert_eq!(reopened.hits, 1);
+    assert_eq!(reopened.misses, 3);
 
     let _ = std::fs::remove_dir_all(dir);
 }

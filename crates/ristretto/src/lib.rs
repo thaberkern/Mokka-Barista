@@ -1,6 +1,9 @@
 pub mod cache;
 pub mod config;
 pub mod signer;
+pub mod stats;
+
+use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
@@ -9,17 +12,19 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use mokkabarista_core::events::JobEvent;
+use mokkabarista_core::{events::JobEvent, health::ThumbnailHealth};
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::{cache::ThumbnailCache, config::Config, signer::build_imagor_url};
+use crate::{cache::ThumbnailCache, config::Config, signer::build_imagor_url, stats::StatsStore};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
     pub cache: ThumbnailCache,
+    pub stats: StatsStore,
     pub client: Client,
+    pub started_at: Instant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +58,7 @@ fn default_etag() -> String {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/status", get(status))
         .route("/events", post(handle_event))
         .route("/thumbnails/{node_id}", get(get_thumbnail))
         .route("/internal/source", get(proxy_source))
@@ -61,6 +67,32 @@ pub fn build_router(state: AppState) -> Router {
 
 async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, "ok")
+}
+
+async fn status(State(state): State<AppState>) -> Response {
+    let (cache_files, cache_bytes) = state.cache.disk_usage();
+    let snap = state.stats.snapshot();
+    let imagor_ping = format!("{}/", state.config.imagor_url.trim_end_matches('/'));
+    let imagor_reachable = state
+        .client
+        .get(&imagor_ping)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .is_ok();
+    Json(ThumbnailHealth {
+        cache_files,
+        cache_bytes,
+        hits: snap.hits,
+        misses: snap.misses,
+        imagor_errors: snap.imagor_errors,
+        last_error_at: snap.last_error_at,
+        last_error: snap.last_error,
+        imagor_reachable,
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        uptime_secs: Some(state.started_at.elapsed().as_secs()),
+    })
+    .into_response()
 }
 
 async fn handle_event(
@@ -98,6 +130,7 @@ async fn get_thumbnail(
     };
 
     if let Some(cached) = state.cache.get(&node_id, w, h, format, &q.etag) {
+        state.stats.record_hit();
         return image_response(cached, format, "HIT");
     }
 
@@ -118,31 +151,31 @@ async fn get_thumbnail(
     let resp = match state.client.get(&imagor_url).send().await {
         Ok(r) => r,
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("imagor request failed: {e}"),
-            )
-                .into_response();
+            let msg = format!("imagor request failed: {e}");
+            state.stats.record_imagor_error(&msg);
+            return (StatusCode::BAD_GATEWAY, msg).into_response();
         }
     };
 
     if !resp.status().is_success() {
         let status = StatusCode::from_u16(resp.status().as_u16())
             .unwrap_or(StatusCode::BAD_GATEWAY);
+        state
+            .stats
+            .record_imagor_error(&format!("imagor returned HTTP {}", status.as_u16()));
         return (status, "imagor returned error").into_response();
     }
 
     let bytes = match resp.bytes().await {
         Ok(b) => b.to_vec(),
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("failed reading imagor body: {e}"),
-            )
-                .into_response();
+            let msg = format!("failed reading imagor body: {e}");
+            state.stats.record_imagor_error(&msg);
+            return (StatusCode::BAD_GATEWAY, msg).into_response();
         }
     };
 
+    state.stats.record_miss();
     let _ = state.cache.put(&node_id, w, h, format, &q.etag, &bytes);
     image_response(bytes, format, "MISS")
 }

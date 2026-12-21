@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mokkabarista_core::health::FailedIndexJob;
 use rusqlite::{Connection, OptionalExtension, params};
 
 const BACKOFF_SECS: [i64; 3] = [60, 600, 3600];
@@ -41,18 +42,22 @@ pub struct ExtractedRow {
 pub struct QueueCounts {
     pub indexed: u64,
     pub queued: u64,
+    pub queued_due: u64,
+    pub queued_backoff: u64,
     pub failed: u64,
 }
 
 #[derive(Clone)]
 pub struct JobStore {
     conn: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
 }
 
 impl JobStore {
     pub fn open(index_dir: &Path) -> rusqlite::Result<Self> {
         let _ = fs::create_dir_all(index_dir);
-        let conn = Connection::open(index_dir.join("jobs.sqlite"))?;
+        let db_path = index_dir.join("jobs.sqlite");
+        let conn = Connection::open(&db_path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -90,10 +95,16 @@ impl JobStore {
             [],
         );
         let _ = conn.execute("ALTER TABLE extracted ADD COLUMN size INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE extracted ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0", []);
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path,
         })
+    }
+
+    pub fn db_size_bytes(&self) -> u64 {
+        fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0)
     }
 
     pub fn enqueue_upsert(
@@ -193,16 +204,17 @@ impl JobStore {
         if next_attempts >= BACKOFF_SECS.len() as i64 {
             conn.execute("DELETE FROM jobs WHERE node_id = ?1", params![job.node_id])?;
             conn.execute(
-                "INSERT INTO extracted (node_id, path, content_type, size, etag, extractor, extractor_version, body, ocr_text, photo_text, taken_at, error, extracted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'failed', 0, '', '', '', NULL, ?6, ?7)
+                "INSERT INTO extracted (node_id, path, content_type, size, etag, extractor, extractor_version, body, ocr_text, photo_text, taken_at, error, extracted_at, attempts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'failed', 0, '', '', '', NULL, ?6, ?7, ?8)
                  ON CONFLICT(node_id) DO UPDATE SET
                    path = excluded.path,
                    content_type = excluded.content_type,
                    size = excluded.size,
                    etag = excluded.etag,
                    error = excluded.error,
-                   extracted_at = excluded.extracted_at",
-                params![job.node_id, job.path, job.content_type, job.size as i64, job.etag, err_msg, now],
+                   extracted_at = excluded.extracted_at,
+                   attempts = excluded.attempts",
+                params![job.node_id, job.path, job.content_type, job.size as i64, job.etag, err_msg, now, next_attempts],
             )?;
             Ok(true)
         } else {
@@ -292,7 +304,14 @@ impl JobStore {
 
     pub fn counts(&self) -> rusqlite::Result<QueueCounts> {
         let conn = self.conn.lock().unwrap();
+        let now = now_unix();
         let queued: i64 = conn.query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0))?;
+        let queued_due: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE not_before <= ?1",
+            params![now],
+            |r| r.get(0),
+        )?;
+        let queued_backoff = (queued - queued_due).max(0);
         let indexed: i64 = conn.query_row(
             "SELECT COUNT(*) FROM extracted WHERE error IS NULL",
             [],
@@ -306,8 +325,74 @@ impl JobStore {
         Ok(QueueCounts {
             indexed: indexed as u64,
             queued: queued as u64,
+            queued_due: queued_due as u64,
+            queued_backoff: queued_backoff as u64,
             failed: failed as u64,
         })
+    }
+
+    pub fn recent_failures(&self, limit: usize) -> rusqlite::Result<Vec<FailedIndexJob>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT node_id, path, COALESCE(error, ''), attempts, extracted_at
+             FROM extracted
+             WHERE error IS NOT NULL
+             ORDER BY extracted_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(FailedIndexJob {
+                    node_id: r.get(0)?,
+                    path: r.get(1)?,
+                    error: r.get(2)?,
+                    attempts: r.get::<_, i64>(3)?.max(0) as u32,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn retry_failed(&self) -> rusqlite::Result<u64> {
+        let mut conn = self.conn.lock().unwrap();
+        let now = now_unix();
+        let tx = conn.transaction()?;
+        let rows: Vec<(String, String, String, i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT node_id, path, content_type, size, etag FROM extracted WHERE error IS NOT NULL",
+            )?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            mapped
+        };
+        let count = rows.len() as u64;
+        for (node_id, path, content_type, size, etag) in rows {
+            tx.execute(
+                "INSERT INTO jobs (node_id, path, content_type, size, etag, kind, attempts, not_before, queued_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'upsert', 0, 0, ?6)
+                 ON CONFLICT(node_id) DO UPDATE SET
+                   path = excluded.path,
+                   content_type = excluded.content_type,
+                   size = excluded.size,
+                   etag = excluded.etag,
+                   kind = 'upsert',
+                   attempts = 0,
+                   not_before = 0,
+                   queued_at = excluded.queued_at",
+                params![node_id, path, content_type, size, etag, now],
+            )?;
+            tx.execute("DELETE FROM extracted WHERE node_id = ?1", params![node_id])?;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn clear_for_rebuild(&self) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("DELETE FROM jobs; DELETE FROM extracted;")?;
+        Ok(())
     }
 }
 

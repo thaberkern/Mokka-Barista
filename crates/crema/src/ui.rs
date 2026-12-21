@@ -1955,6 +1955,7 @@ pub fn render_admin_html(
     overview: &AdminOverview,
     search_status: Option<&SearchIndexStatus>,
     mcp_audit: &[McpAuditEntry],
+    health: Option<&mokkabarista_core::health::SystemHealthReport>,
     tab: &str,
     status: Option<&str>,
 ) -> String {
@@ -2013,16 +2014,33 @@ pub fn render_admin_html(
         let cur = if key == tab { " aria-current=\"page\"" } else { "" };
         format!("<a class=\"{cls}\" href=\"/admin?tab={key}\"{cur}>{label}<span class=\"count\">{count}</span></a>")
     };
+    let health_tab_label = match lang {
+        Lang::De => "Systemzustand",
+        Lang::En => "System Health",
+    };
+    let health_cls = if tab == "health" { "tab active" } else { "tab" };
+    let health_cur = if tab == "health" { " aria-current=\"page\"" } else { "" };
+    let health_dot = match health.map(|h| h.status) {
+        Some(mokkabarista_core::health::HealthLevel::Ok) => "<span class=\"h-dot h-ok\"></span>",
+        Some(mokkabarista_core::health::HealthLevel::Degraded) => "<span class=\"h-dot h-warn\"></span>",
+        Some(mokkabarista_core::health::HealthLevel::Down) => "<span class=\"h-dot h-down\"></span>",
+        None => "",
+    };
+    let health_tab = format!(
+        "<a class=\"{health_cls}\" href=\"/admin?tab=health\"{health_cur}>{health_dot}{health_tab_label}</a>"
+    );
     let tabs = format!(
-        "<nav class=\"tabs\">{}{}{}{}{}</nav>",
+        "<nav class=\"tabs\">{}{}{}{}{}{}</nav>",
         tab_link("users", a.tab_users, users.len()),
         tab_link("groups", a.tab_groups, overview.groups.len()),
         tab_link("spaces", a.tab_spaces, overview.spaces.len()),
         tab_link("apps", "Apps", overview.apps.len()),
         tab_link("mcp", "MCP-Audit", mcp_audit.len()),
+        health_tab,
     );
 
     let content = match tab {
+        "health" => render_health_tab(lang, health),
         "groups" => {
             let mut cards = String::new();
             for g in &overview.groups {
@@ -2560,6 +2578,373 @@ pub fn render_admin_html(
     shell_page(a.title, Some(me), spaces, lang, "admin", &body)
 }
 
+fn fmt_uptime_short(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m {}s", secs % 60)
+    }
+}
+
+fn render_health_tab(
+    lang: Lang,
+    health: Option<&mokkabarista_core::health::SystemHealthReport>,
+) -> String {
+    use mokkabarista_core::health::HealthLevel;
+    let de = lang == Lang::De;
+    let css = "<style>\
+      .h-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}\
+      .h-ok{background:#16a34a}.h-warn{background:#d97706}.h-down{background:#dc2626}\
+      .h-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 20px;border-radius:12px;border:1px solid var(--border);background:var(--surface);box-shadow:var(--card-shadow);margin-bottom:16px}\
+      .h-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-weight:600;font-size:.82rem}\
+      .h-badge.ok{background:rgba(22,163,74,.14);color:#15803d}\
+      .h-badge.warn{background:rgba(217,119,6,.16);color:#b45309}\
+      .h-badge.down{background:rgba(220,38,38,.15);color:#b91c1c}\
+      .h-sec{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px 20px;margin-bottom:16px;box-shadow:var(--card-shadow)}\
+      .h-sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}\
+      .h-sec-head h3{margin:0;font-size:1rem}\
+      .h-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}\
+      .h-tile{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px}\
+      .h-tile-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-weight:600}\
+      .h-tile-meta{font-size:.82rem;opacity:.78}\
+      .h-kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:12px}\
+      .h-kv .k{font-size:.78rem;opacity:.72}.h-kv .v{font-size:1.15rem;font-weight:600}\
+      .h-bar{height:10px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);overflow:hidden;margin:8px 0 12px}\
+      .h-bar>span{display:block;height:100%;border-radius:999px;background:#16a34a}\
+      .h-bar.warn>span{background:#d97706}.h-bar.down>span{background:#dc2626}\
+      .h-actions{display:flex;gap:8px;flex-wrap:wrap}\
+      .h-pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}\
+      .h-pill{font-size:.78rem;padding:2px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2)}\
+      .h-pill.on{border-color:rgba(22,163,74,.45);color:#15803d}\
+      .h-warn-list{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}\
+      .h-warn-list li{padding:10px 12px;border-radius:8px;background:rgba(217,119,6,.10);border:1px solid rgba(217,119,6,.3);font-size:.88rem}\
+      .h-tbl{width:100%;border-collapse:collapse;font-size:.84rem;margin-top:8px}\
+      .h-tbl th,.h-tbl td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);word-break:break-word}\
+    </style>";
+
+    let Some(r) = health else {
+        let msg = if de {
+            "Systemzustand konnte nicht von boiler abgerufen werden."
+        } else {
+            "Could not fetch system health from boiler."
+        };
+        let refresh = if de { "Erneut versuchen" } else { "Retry" };
+        return format!(
+            "{css}<div class=\"h-sec\"><p>{msg}</p><a class=\"btn-outline btn-sm\" href=\"/admin?tab=health\">{refresh}</a></div>"
+        );
+    };
+
+    let lvl_badge = |lvl: HealthLevel| -> String {
+        let (cls, dot, txt) = match lvl {
+            HealthLevel::Ok => ("ok", "h-ok", if de { "OK" } else { "OK" }),
+            HealthLevel::Degraded => ("warn", "h-warn", if de { "Eingeschränkt" } else { "Degraded" }),
+            HealthLevel::Down => ("down", "h-down", if de { "Störung" } else { "Down" }),
+        };
+        format!("<span class=\"h-badge {cls}\"><span class=\"h-dot {dot}\"></span>{txt}</span>")
+    };
+
+    let refresh_lbl = if de { "Aktualisieren" } else { "Refresh" };
+    let banner = format!(
+        "<div class=\"h-banner\">\
+           <div style=\"display:flex;align-items:center;gap:12px;flex-wrap:wrap\">\
+             {}\
+             <strong>Mokka Barista v{}</strong>\
+             <span class=\"muted\" style=\"font-size:.84rem\">{} {}</span>\
+           </div>\
+           <a class=\"btn-outline btn-sm\" href=\"/admin?tab=health\">{refresh_lbl}</a>\
+         </div>",
+        lvl_badge(r.status),
+        html_escape(&r.version),
+        if de { "Geprüft:" } else { "Checked:" },
+        format_mtime(r.checked_at, lang),
+    );
+
+    // 1. Services
+    let mut svc_tiles = String::new();
+    for s in &r.services {
+        let lat = s
+            .latency_ms
+            .map(|ms| format!("{ms} ms"))
+            .unwrap_or_else(|| "–".to_string());
+        let up = s
+            .uptime_secs
+            .map(fmt_uptime_short)
+            .unwrap_or_else(|| "–".to_string());
+        let ver = s
+            .version
+            .as_deref()
+            .map(|v| format!("v{}", html_escape(v)))
+            .unwrap_or_default();
+        let detail = s
+            .detail
+            .as_deref()
+            .map(|d| format!("<div class=\"h-tile-meta\" style=\"margin-top:4px\">{}</div>", html_escape(d)))
+            .unwrap_or_default();
+        svc_tiles.push_str(&format!(
+            "<div class=\"h-tile\">\
+               <div class=\"h-tile-top\"><span>{}</span>{}</div>\
+               <div class=\"h-tile-meta\">{}: {lat} · {}: {up} {ver}</div>\
+               {detail}\
+             </div>",
+            html_escape(&s.name),
+            lvl_badge(s.status),
+            if de { "Latenz" } else { "Latency" },
+            if de { "Laufzeit" } else { "Uptime" },
+        ));
+    }
+    let services_sec = format!(
+        "<div class=\"h-sec\"><div class=\"h-sec-head\"><h3>{}</h3></div><div class=\"h-grid\">{svc_tiles}</div></div>",
+        if de { "Services & Erreichbarkeit" } else { "Services & Reachability" },
+    );
+
+    // 2. Indexing & OCR
+    let indexing_sec = if let Some(ref idx) = r.indexing {
+        let pill = |name: &str, on: bool| {
+            let cls = if on { "h-pill on" } else { "h-pill" };
+            let st = if on { if de { "an" } else { "on" } } else { if de { "aus" } else { "off" } };
+            format!("<span class=\"{cls}\">{name}: {st}</span>")
+        };
+        let ocr_lbl = match &idx.ocr_languages {
+            Some(langs) if idx.extractors.ocr => format!("OCR ({})", html_escape(langs)),
+            _ => "OCR".to_string(),
+        };
+        let failures_html = if idx.recent_failures.is_empty() {
+            String::new()
+        } else {
+            let mut rows = String::new();
+            for f in &idx.recent_failures {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    html_escape(&f.path),
+                    html_escape(&f.error),
+                    f.attempts,
+                    format_mtime(f.updated_at, lang),
+                ));
+            }
+            format!(
+                "<details style=\"margin-top:10px\"><summary style=\"cursor:pointer;font-weight:500\">{} ({})</summary>\
+                   <table class=\"h-tbl\"><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead>\
+                   <tbody>{rows}</tbody></table></details>",
+                if de { "Letzte fehlgeschlagene Index-Jobs" } else { "Recent failed indexing jobs" },
+                idx.recent_failures.len(),
+                if de { "Pfad" } else { "Path" },
+                if de { "Fehler" } else { "Error" },
+                if de { "Versuche" } else { "Attempts" },
+                if de { "Zeitpunkt" } else { "Time" },
+            )
+        };
+        let retry_btn = if idx.failed > 0 {
+            format!(
+                "<form method=\"post\" action=\"/admin/health/retry-index\" style=\"margin:0\">\
+                   <button type=\"submit\" class=\"btn-outline btn-sm\">{}</button></form>",
+                if de { "Fehlgeschlagene erneut prüfen" } else { "Retry failed jobs" }
+            )
+        } else {
+            String::new()
+        };
+        let rebuild_title = if de { "Volltext-Index neu aufbauen?" } else { "Rebuild full-text index?" };
+        let rebuild_desc = if de {
+            "Alle bestehenden Einträge im Suchindex werden geleert und sämtliche Dateien im Hintergrund neu indexiert."
+        } else {
+            "All existing search index entries will be cleared and every file will be re-indexed in the background."
+        };
+        let rebuild_btn_lbl = if de { "Index neu aufbauen" } else { "Rebuild index" };
+        format!(
+            "<div class=\"h-sec\">\
+               <div class=\"h-sec-head\"><h3>{}</h3>\
+                 <div class=\"h-actions\">{retry_btn}\
+                   <button type=\"button\" class=\"btn-outline btn-sm\" data-action=\"/admin/health/rebuild-index\" data-title=\"{rebuild_title}\" data-desc=\"{rebuild_desc}\" data-btn=\"{rebuild_btn_lbl}\" onclick=\"adminConfirm(this)\">{rebuild_btn_lbl}</button>\
+                 </div></div>\
+               <div class=\"h-kv\">\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{}</div></div>\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{} <span class=\"muted\" style=\"font-size:.82rem;font-weight:400\">({}: {}, Backoff: {})</span></div></div>\
+                 <div><div class=\"k\">{}</div><div class=\"v\">{}</div></div>\
+                 <div><div class=\"k\">Worker / DB</div><div class=\"v\">{} · {}</div></div>\
+               </div>\
+               <div class=\"h-pills\">{}{}{}{}</div>\
+               {failures_html}\
+             </div>",
+            if de { "Volltext-Indexierung & OCR (cupping)" } else { "Full-text Indexing & OCR (cupping)" },
+            if de { "Indexiert" } else { "Indexed" },
+            idx.indexed,
+            if de { "Warteschlange" } else { "Queued" },
+            idx.queued,
+            if de { "fällig" } else { "due" },
+            idx.queued_due,
+            idx.queued_backoff,
+            if de { "Fehlgeschlagen" } else { "Failed" },
+            idx.failed,
+            idx.workers,
+            format_size(idx.db_size_bytes),
+            pill("Text", idx.extractors.text),
+            pill("PDF", idx.extractors.pdf),
+            pill("Office", idx.extractors.office),
+            pill(&ocr_lbl, idx.extractors.ocr),
+        )
+    } else {
+        format!(
+            "<div class=\"h-sec\"><div class=\"h-sec-head\"><h3>{}</h3></div><p class=\"muted\">{}</p></div>",
+            if de { "Volltext-Indexierung & OCR (cupping)" } else { "Full-text Indexing & OCR (cupping)" },
+            if de { "cupping ist derzeit nicht erreichbar oder nicht konfiguriert." } else { "cupping is currently unreachable or not configured." },
+        )
+    };
+
+    // 3. Uploads & Storage
+    let bar_cls = if r.storage.disk_used_percent >= 95.0 {
+        "h-bar down"
+    } else if r.storage.disk_used_percent >= 85.0 {
+        "h-bar warn"
+    } else {
+        "h-bar"
+    };
+    let pct = r.storage.disk_used_percent.clamp(0.0, 100.0);
+    let cleanup_btn = if r.uploads.stale_tus > 0 {
+        format!(
+            "<form method=\"post\" action=\"/admin/health/cleanup-uploads\" style=\"margin:0\">\
+               <button type=\"submit\" class=\"btn-outline btn-sm\">{}</button></form>",
+            if de { "Verwaiste Uploads bereinigen" } else { "Clean up stale uploads" }
+        )
+    } else {
+        String::new()
+    };
+    let storage_sec = format!(
+        "<div class=\"h-sec\">\
+           <div class=\"h-sec-head\"><h3>{}</h3><div class=\"h-actions\">{cleanup_btn}</div></div>\
+           <div style=\"display:flex;justify-content:space-between;font-size:.86rem\">\
+             <span>{}: <strong>{}</strong> / {} ({:.1}%)</span>\
+             <span class=\"muted\">{}: {}</span>\
+           </div>\
+           <div class=\"{bar_cls}\"><span style=\"width:{pct:.1}%\"></span></div>\
+           <div class=\"h-kv\">\
+             <div><div class=\"k\">{}</div><div class=\"v\">{} / {}</div></div>\
+             <div><div class=\"k\">{}</div><div class=\"v\">{} ({})</div></div>\
+             <div><div class=\"k\">{}</div><div class=\"v\">{}</div></div>\
+             <div><div class=\"k\">boiler SQLite</div><div class=\"v\">{}</div></div>\
+             <div><div class=\"k\">{}</div><div class=\"v\">{} ({})</div></div>\
+             <div><div class=\"k\">{} (&gt;{}h)</div><div class=\"v\">{} ({})</div></div>\
+           </div>\
+         </div>",
+        if de { "Speicher & Uploads (boiler)" } else { "Storage & Uploads (boiler)" },
+        if de { "Volume-Auslastung" } else { "Volume usage" },
+        format_size(r.storage.disk_used_bytes),
+        format_size(r.storage.disk_total_bytes),
+        r.storage.disk_used_percent,
+        if de { "Frei" } else { "Free" },
+        format_size(r.storage.disk_free_bytes),
+        if de { "Dateien / Ordner" } else { "Files / Folders" },
+        r.storage.total_files,
+        r.storage.total_dirs,
+        if de { "Papierkorb" } else { "Trash" },
+        r.storage.trash_files,
+        format_size(r.storage.trash_bytes),
+        if de { "Aktive Freigaben" } else { "Active shares" },
+        r.storage.active_shares,
+        format_size(r.storage.db_size_bytes),
+        if de { "Aktive TUS-Uploads" } else { "Active TUS uploads" },
+        r.uploads.active_tus,
+        format_size(r.uploads.active_tus_bytes),
+        if de { "Verwaiste TUS-Uploads" } else { "Stale TUS uploads" },
+        r.uploads.stale_threshold_hours,
+        r.uploads.stale_tus,
+        format_size(r.uploads.stale_tus_bytes),
+    );
+
+    // 4. Thumbnails & Internal Events
+    let thumb_kv = if let Some(ref th) = r.thumbnails {
+        let total = th.hits + th.misses;
+        let rate = if total > 0 {
+            format!("{:.1}%", th.hits as f64 / total as f64 * 100.0)
+        } else {
+            "–".to_string()
+        };
+        let last_err = th
+            .last_error
+            .as_deref()
+            .map(|e| format!("<p class=\"muted\" style=\"font-size:.82rem;margin:6px 0 0\">imagor: {}</p>", html_escape(e)))
+            .unwrap_or_default();
+        format!(
+            "<div class=\"h-kv\">\
+               <div><div class=\"k\">{}</div><div class=\"v\">{} ({})</div></div>\
+               <div><div class=\"k\">Cache Hits / Misses</div><div class=\"v\">{} / {} ({rate})</div></div>\
+               <div><div class=\"k\">{}</div><div class=\"v\">{}</div></div>\
+               <div><div class=\"k\">{}</div><div class=\"v\">cupping: {} · ristretto: {}</div></div>\
+             </div>{last_err}",
+            if de { "Thumbnail-Cache" } else { "Thumbnail cache" },
+            th.cache_files,
+            format_size(th.cache_bytes),
+            th.hits,
+            th.misses,
+            if de { "imagor-Fehler" } else { "imagor errors" },
+            th.imagor_errors,
+            if de { "Interne Event-Fehler" } else { "Internal event failures" },
+            r.events.cupping_failures,
+            r.events.ristretto_failures,
+        )
+    } else {
+        format!(
+            "<div class=\"h-kv\">\
+               <div><div class=\"k\">{}</div><div class=\"v\">cupping: {} · ristretto: {}</div></div>\
+             </div>",
+            if de { "Interne Event-Fehler" } else { "Internal event failures" },
+            r.events.cupping_failures,
+            r.events.ristretto_failures,
+        )
+    };
+    let thumb_sec = format!(
+        "<div class=\"h-sec\"><div class=\"h-sec-head\"><h3>{}</h3></div>{thumb_kv}</div>",
+        if de { "Thumbnails & Interne Events" } else { "Thumbnails & Internal Events" },
+    );
+
+    // 5. Warnings
+    let warn_sec = if r.warnings.is_empty() {
+        String::new()
+    } else {
+        let mut items = String::new();
+        for w in &r.warnings {
+            let text = match w.as_str() {
+                "default_auth_pass" => if de {
+                    "Standard-Admin-Passwort (AUTH_PASS=admin) ist noch aktiv – bitte in .env ändern."
+                } else {
+                    "Default admin password (AUTH_PASS=admin) is still configured — please change it in .env."
+                },
+                "default_auth_token" => if de {
+                    "Standard-Service-Token (AUTH_TOKEN=dev-token) ist noch aktiv – bitte zufälliges Secret setzen."
+                } else {
+                    "Default service token (AUTH_TOKEN=dev-token) is still configured — please set a random secret."
+                },
+                "default_wopi_secret" => if de {
+                    "Standard-WOPI-Secret (WOPI_SECRET=dev-wopi-secret) ist noch aktiv – bitte in .env ersetzen."
+                } else {
+                    "Default WOPI secret (WOPI_SECRET=dev-wopi-secret) is still configured — please replace it in .env."
+                },
+                "disk_critical" => if de {
+                    "Kritische Speicherplatz-Auslastung (≥ 95 %) auf dem Daten-Volume!"
+                } else {
+                    "Critical disk usage (≥ 95%) on the data volume!"
+                },
+                "disk_high" => if de {
+                    "Hohe Speicherplatz-Auslastung (≥ 85 %) auf dem Daten-Volume."
+                } else {
+                    "High disk usage (≥ 85%) on the data volume."
+                },
+                other => other,
+            };
+            items.push_str(&format!("<li>{}</li>", html_escape(text)));
+        }
+        format!(
+            "<div class=\"h-sec\"><div class=\"h-sec-head\"><h3>{}</h3></div><ul class=\"h-warn-list\">{items}</ul></div>",
+            if de { "Hinweise & Betriebssicherheit" } else { "Warnings & Operational Security" },
+        )
+    };
+
+    format!("{css}{banner}{warn_sec}{services_sec}{indexing_sec}{storage_sec}{thumb_sec}")
+}
+
 const ADMIN_JS: &str = r#"
 function openModal(id){
   closeCtxMenus();
@@ -2927,6 +3312,10 @@ fn status_alert(lang: Lang, status: Option<&str>) -> String {
                 "app_deleted" => (true, if lang == Lang::De { "App-Link gelöscht." } else { "App link deleted." }),
                 "app_invalid_url" => (false, if lang == Lang::De { "Ungültige URL (nur http:// oder https:// erlaubt)." } else { "Invalid URL (only http:// or https:// allowed)." }),
                 "group_app_updated" => (true, if lang == Lang::De { "App-Freigabe für die Gruppe aktualisiert." } else { "Group app permission updated." }),
+                "health_retried" => (true, if lang == Lang::De { "Fehlgeschlagene Index-Jobs wurden erneut eingereiht." } else { "Failed indexing jobs were re-queued." }),
+                "health_cleaned" => (true, if lang == Lang::De { "Verwaiste TUS-Uploads wurden bereinigt." } else { "Stale TUS uploads were cleaned up." }),
+                "health_rebuilding" => (true, if lang == Lang::De { "Neuaufbau des Volltext-Index wurde gestartet." } else { "Full-text index rebuild started." }),
+                "health_err" => (false, if lang == Lang::De { "Wartungsaktion konnte nicht ausgeführt werden." } else { "Maintenance action failed." }),
                 "admin_err" => (false, a.st_error),
                 _ => return String::new(),
             }

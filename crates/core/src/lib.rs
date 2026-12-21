@@ -1,7 +1,8 @@
 //! Shared domain models, events, and OpenCloud-compatible protocol types for Mokka Barista.
 
-pub mod events;
 pub mod dav_path;
+pub mod events;
+pub mod health;
 pub mod model;
 pub mod notes;
 pub mod protocol;
