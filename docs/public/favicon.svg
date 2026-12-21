@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32" role="img" aria-label="Mokka Barista">
+  <rect width="64" height="64" rx="13" fill="#13315C"/>
+  <path d="M28 20c0-3.6 4.5-4.6 4.5-9" fill="none" stroke="#3EE6B0" stroke-width="5" stroke-linecap="round"/>
+  <path d="M44 29h3a6.5 6.5 0 0 1 0 13h-3.5" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <path d="M12 25h32v8a16 16 0 0 1-32 0z" fill="#FFFFFF"/>
+  <ellipse cx="28" cy="25" rx="16" ry="4.2" fill="#3EE6B0"/>
+</svg>

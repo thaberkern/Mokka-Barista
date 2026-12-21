@@ -8,3 +8,6 @@ cache/
 .env
 backups/
 OpenCloud_Filemanagement_Vorschau_Dateilisten_Ansicht_2400px_.jpg
+docs/node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

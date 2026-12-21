@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="28" height="28" role="img" aria-label="Mokka Barista">
+  <defs>
+    <linearGradient id="mb-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1A4374"/>
+      <stop offset="1" stop-color="#0E2A4F"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#mb-tile)"/>
+  <g transform="translate(1.2 0)">
+    <path d="M24 20.5c0-3.2 3.4-4.2 3.4-7.6M32.5 20.5c0-3.2 3.4-4.2 3.4-7.6" fill="none" stroke="#3EE6B0" stroke-width="3" stroke-linecap="round"/>
+    <path d="M41 30.5h3.2a5.6 5.6 0 0 1 0 11.2H40.5" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M15 27h26v8a13 13 0 0 1-26 0z" fill="#FFFFFF"/>
+    <ellipse cx="28" cy="27" rx="13" ry="3.3" fill="#3EE6B0"/>
+    <rect x="12" y="51" width="32" height="3.4" rx="1.7" fill="#8DA9C4"/>
+  </g>
+</svg>

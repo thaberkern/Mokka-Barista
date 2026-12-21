@@ -15,6 +15,13 @@
 </p>
 
 <p align="center">
+  <a href="https://thaberkern.github.io/mokka-barista/"><strong>Documentation</strong></a> ·
+  <a href="https://thaberkern.github.io/mokka-barista/user/">User Guide</a> ·
+  <a href="https://thaberkern.github.io/mokka-barista/operator/">Operator Guide</a> ·
+  <a href="https://thaberkern.github.io/mokka-barista/operator/reverse-proxy">Reverse Proxy (Caddy &amp; Nginx)</a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/files-light.jpg" alt="Mokka Barista file browser" width="900">
 </p>
 

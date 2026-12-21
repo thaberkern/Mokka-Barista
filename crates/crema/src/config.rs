@@ -7,10 +7,19 @@ pub struct Config {
     pub boiler_auth_token: String,
     /// Adresse von boiler aus Sicht der Benutzer (für WebDAV-/Sync-Clients), z. B. http://localhost:8080
     pub public_boiler_url: String,
+    /// Optional external documentation URL shown in Settings and profile menu (empty disables it).
+    pub docs_url: Option<String>,
 }
 
 impl Config {
     pub fn from_env() -> Self {
+        let docs_url = match std::env::var("DOCS_URL") {
+            Ok(v) => {
+                let t = v.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }
+            Err(_) => Some("https://thaberkern.github.io/mokka-barista/".to_string()),
+        };
         Self {
             bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string()),
             boiler_url: std::env::var("BOILER_URL")
@@ -25,6 +34,7 @@ impl Config {
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "http://localhost:8080".to_string()),
+            docs_url,
         }
     }
 }

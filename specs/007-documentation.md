@@ -1,6 +1,6 @@
 # Spec 007: Betreiber- und Benutzerdokumentation (GitHub Pages / VitePress)
 
-Status: Abgestimmt · Stand: 2026-12-21 · Betroffen: `docs/`, `.github/workflows/`, `README.md`, `crema` (klein)
+Status: Umgesetzt (v0.29.0) · Stand: 2026-12-21 · Betroffen: `docs/`, `.github/workflows/`, `README.md`, `crema` (klein)
 
 ## 1. Ziel
 

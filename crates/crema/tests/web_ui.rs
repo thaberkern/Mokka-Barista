@@ -304,6 +304,7 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
             boiler_url,
             ristretto_url,
             cupping_url,
+            docs_url: Some("https://docs.example.test/".to_string()),
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://files.example.test:8080".to_string(),
         },
@@ -389,6 +390,7 @@ async fn crema_login_browser_shares_admin_and_collabora_work() {
     assert!(html.contains("href=\"https://wiki.example.org\" target=\"_blank\" rel=\"noopener noreferrer\""));
     assert!(!html.contains("javascript:alert(1)"));
     assert!(html.contains("href=\"/apps/drive/manifest.webmanifest\""));
+    assert!(html.contains("href=\"https://docs.example.test/\" target=\"_blank\" rel=\"noopener noreferrer\""));
     assert!(html.contains("href=\"/apps/drive/apple-touch-icon.png\""));
     assert!(html.contains("name=\"apple-mobile-web-app-title\" content=\"Dateien\""));
 
@@ -830,6 +832,7 @@ async fn tasks_app_renders_sidebar_enforces_app_guard_and_pwa_manifest() {
             boiler_auth_token: String::new(),
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
+            docs_url: None,
         },
         client: reqwest::Client::new(),
     });
@@ -958,6 +961,7 @@ async fn mcp_settings_and_admin_audit_render_correctly() {
             boiler_auth_token: String::new(),
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
+            docs_url: None,
         },
         client: reqwest::Client::new(),
     });
@@ -1101,6 +1105,7 @@ async fn notes_app_renders_three_column_layout_enforces_guard_and_pwa_manifest()
             boiler_auth_token: String::new(),
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
+            docs_url: None,
         },
         client: reqwest::Client::new(),
     });
@@ -1205,6 +1210,7 @@ async fn photo_stream_toolbar_button_and_proxy_routes_work() {
             boiler_auth_token: String::new(),
             ristretto_url: "http://127.0.0.1:9".to_string(),
             cupping_url: "http://127.0.0.1:9".to_string(),
+            docs_url: None,
         },
         client: reqwest::Client::new(),
     });
@@ -1222,6 +1228,7 @@ async fn photo_stream_toolbar_button_and_proxy_routes_work() {
     let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(html.contains("data-view=\"stream\""));
     assert!(html.contains("Foto-Stream"));
+    assert!(!html.contains("https://docs.example.test/"));
 
     let res = app.clone().oneshot(Request::get("/api/photos?path=/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -1276,6 +1283,7 @@ async fn profile_actions_report_status_and_settings_show_client_urls() {
             boiler_url,
             ristretto_url,
             cupping_url,
+            docs_url: Some("https://docs.example.test/".to_string()),
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://files.example.test:8080/".to_string(),
         },
@@ -1335,6 +1343,7 @@ async fn new_menu_offers_office_formats_and_opens_them_in_collabora() {
             boiler_url,
             ristretto_url,
             cupping_url,
+            docs_url: Some("https://docs.example.test/".to_string()),
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },
@@ -1367,6 +1376,7 @@ async fn admin_area_shows_overview_and_reports_action_status() {
             boiler_url,
             ristretto_url,
             cupping_url,
+            docs_url: Some("https://docs.example.test/".to_string()),
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },
@@ -1435,6 +1445,7 @@ async fn trash_uploads_and_downloads_go_through_crema() {
             boiler_url,
             ristretto_url,
             cupping_url,
+            docs_url: Some("https://docs.example.test/".to_string()),
             boiler_auth_token: "dev-token".to_string(),
             public_boiler_url: "http://localhost:8080".to_string(),
         },

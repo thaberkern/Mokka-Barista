@@ -1199,6 +1199,21 @@ fn shell_page_with_app(
         };
         let prof_act = if active_nav == "profile" { " active" } else { "" };
         let set_act = if active_nav == "settings" { " active" } else { "" };
+        let docs_item = m
+            .docs_url
+            .as_deref()
+            .filter(|u| is_safe_http_url(u))
+            .map(|u| {
+                let lbl = match lang {
+                    Lang::De => "Dokumentation",
+                    Lang::En => "Documentation",
+                };
+                format!(
+                    "<a class=\"menu-item\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{GLOBE_ICON_SVG}{lbl}</a>",
+                    html_escape(u)
+                )
+            })
+            .unwrap_or_default();
         format!(
             "<div class=\"menu-wrap\">\
                <button type=\"button\" class=\"avatar\" onclick=\"toggleProfileMenu(event)\" title=\"{}\" aria-label=\"{}\">{avatar_inner}</button>\
@@ -1209,6 +1224,7 @@ fn shell_page_with_app(
                  </div>\
                  <a class=\"menu-item{prof_act}\" href=\"/profile\">{USER_ICON_SVG}{}</a>\
                  <a class=\"menu-item{set_act}\" href=\"/settings\">{SETTINGS_ICON_SVG}{}</a>\
+                 {docs_item}\
                  <form method=\"post\" action=\"/logout\" style=\"margin:0\">\
                    <button class=\"menu-item\" style=\"color:var(--oc-danger)\" type=\"submit\">{LOGOUT_ICON_SVG}{}</button>\
                  </form>\
@@ -3198,11 +3214,27 @@ pub fn render_settings_html(
         ),
     );
 
+    let docs_row = me
+        .docs_url
+        .as_deref()
+        .filter(|u| is_safe_http_url(u))
+        .map(|u| {
+            let lbl = match lang {
+                Lang::De => "Dokumentation",
+                Lang::En => "Documentation",
+            };
+            format!(
+                "<dt>{lbl}</dt><dd><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{} ↗</a></dd>",
+                html_escape(u),
+                html_escape(u)
+            )
+        })
+        .unwrap_or_default();
     let about = settings_card(
         txt.about_title,
         "Mokka Barista",
         &format!(
-            "<dl class=\"kv\"><dt>{}</dt><dd>Web UI (crema) v{}</dd><dt>{}</dt><dd>@{}</dd></dl>",
+            "<dl class=\"kv\"><dt>{}</dt><dd>Web UI (crema) v{}</dd><dt>{}</dt><dd>@{}</dd>{docs_row}</dl>",
             txt.version_label,
             env!("CARGO_PKG_VERSION"),
             txt.username_label,
@@ -3680,6 +3712,7 @@ mod tests {
             has_avatar: false,
             apps: vec![],
             mcp_enabled: false,
+            docs_url: None,
         };
         let entries = vec![
             DavEntry {
@@ -3721,6 +3754,7 @@ mod tests {
             has_avatar: false,
             apps: vec![],
             mcp_enabled: false,
+            docs_url: None,
         };
         let spaces = vec![SpaceInfo {
             id: "sp-uuid-123".to_string(),

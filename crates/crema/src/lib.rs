@@ -54,6 +54,8 @@ pub struct MeInfo {
     pub apps: Vec<AppInfo>,
     #[serde(default)]
     pub mcp_enabled: bool,
+    #[serde(skip)]
+    pub docs_url: Option<String>,
 }
 
 impl MeInfo {
@@ -2587,7 +2589,8 @@ async fn filter_search_hits(state: &AppState, auth_hdr: &str, res: &mut SearchRe
 
 async fn require_session(state: &AppState, headers_map: &HeaderMap) -> Option<(String, MeInfo)> {
     let auth_hdr = extract_cookie_auth(headers_map)?;
-    let me = fetch_me(state, &auth_hdr).await?;
+    let mut me = fetch_me(state, &auth_hdr).await?;
+    me.docs_url = state.config.docs_url.clone();
     Some((auth_hdr, me))
 }
 

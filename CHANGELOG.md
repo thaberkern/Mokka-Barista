@@ -13,6 +13,11 @@ Seit 0.20.0 tragen alle Komponenten (`core`, `boiler`, `crema`, `ristretto`, `cu
 ### Changed
 - **Infra / Compose**: Persistente Volumes (`boiler_data`, `ristretto_cache`, `cupping_index`) sowie `healthcheck`-Konfiguration (`curl` im `Dockerfile`-Runtime-Stage) für `boiler`, `crema`, `ristretto` und `cupping` ergänzt.
 
+## [0.29.0] - 2026-12-21
+### Added
+- **Docs**: Englische Betreiber- und Benutzerdokumentation unter `docs/` (VitePress mit lokaler Volltextsuche, Harbor-Mint-Theme in Light/Dark Mode, 8 Operator-Guide-Seiten inkl. Caddy-/Nginx-Reverse-Proxy und 7 User-Guide-Seiten) sowie automatischer GitHub-Pages-Workflow `.github/workflows/docs.yml` (`specs/007-documentation.md`).
+- **crema**: Konfigurierbarer Dokumentations-Link über `DOCS_URL` (Standard: GitHub-Pages-URL, leer blendet aus) im Profil-Menü und auf `/settings` sowie prominente Doku-Links in `README.md`.
+
 ## [0.28.0] - 2026-12-21
 ### Added
 - **core**: Modelle `PhotoStreamItem`, `PhotoStreamPage` und `PhotoTimelineBucket` für die Foto-Stream-Ansicht (`specs/006-photo-stream.md`).
